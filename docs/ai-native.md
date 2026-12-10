@@ -140,6 +140,7 @@ GitHub PR event
 - n8n 不自动合并/approve；人保留最终权力。
 - n8n 使用 Sustainable Use License（fair-code）；不把 n8n 本体打包进 MIT 仓库。
 - GitHub token / webhook secret 放 n8n credential store，不入库。
+- 已有工作流 `n8n-pr-gate-workflow.json` 可复用双层门禁模式；适配为 JS Code 节点、参数化仓库/分支、加人工 approve 与确定性检查。
 
 ### 证据
 

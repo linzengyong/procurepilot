@@ -39,6 +39,7 @@ procurepilot/
 9. **小步提交**：一个 PR 一件事；目标 < 400 行 diff。
 10. **文档同步**：行为/接口/配置变化必须更新 README/ADR/任务卡。
 11. **n8n 边界**：n8n 只做外部 DevOps 门禁/报告，不是 Agent 运行时、不是 CI 真相源；不自动合并；不执行不可信代码；token/secret 只放 credential store。
+12. **密钥卫生**：提交前跑 secret scan（gitleaks/detect-secrets）；n8n 操作清单/凭据文件不入库；发现明文 token 立即 revoke/rotate。
 
 ## 3. 常用命令（M1 填充）
 

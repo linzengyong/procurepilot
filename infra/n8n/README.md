@@ -18,6 +18,53 @@ GitHub PR event
   → 人 approve / merge
 ```
 
+## 已有工作流审计（2026-08-17，`D:\deepseek-harness-workspace`）
+
+已有资产：
+
+- `n8n-pr-gate-workflow.json`：15 节点，定时轮询版
+- `n8n-PR门禁-经验总结.md`：踩坑与部署记录
+- `PR门禁操作清单.txt`：操作步骤（**含明文凭据，禁止入库/复制**）
+- `n8n-python/`：自定义 n8n Python 镜像（官方镜像无 Python runner）
+
+现有链路（已跑通）：
+
+```
+Schedule Trigger（10 分钟）
+  → GitHub API 拉 open PR
+  → 标准化 → 过滤 base=master → 按 head_sha 去重
+  → 拉 PR files → 组装 diff（≤30k）
+  → DeepSeek JSON 审核（仅严重 bug/安全漏洞判 fail）
+  → 解析 → 评论 PR
+  → 触发 GitHub Actions ai-gate.yml（workflow_dispatch）
+  → Actions 创建 "AI Code Review" check-run
+  → ruleset 要求该 check 通过才能 merge
+```
+
+### 复用决策
+
+| 项 | 决定 | 原因 |
+|---|---|---|
+| 双层门禁 | **复用** | n8n 审核 + Actions check-run + ruleset，已被验证 |
+| 触发方式 | 本地轮询；公网可选 webhook | localhost 无法接 GitHub webhook |
+| Code 节点 | **Python → JavaScript** | 官方 n8n 镜像无 Python runner；JS 可移植，免自定义镜像 |
+| 仓库/分支 | 参数化，默认 `main` | 现有工作流硬编码 `pr-gate-test`/`master` |
+| 审批 | **要求 1 个人工 approve** | 现有 ruleset 允许 0 approval，AI 不能是唯一审批人 |
+| 审核范围 | 严重 bug/安全漏洞才 fail；风格建议不阻断 | 复用现有 prompt 原则 |
+| 确定性检查 | **新增** secret scan、禁改文件、缺失测试、eval 变化 | 不能只靠 LLM 门禁 |
+| 评测结果 | **新增** 拉取 eval artifact，评论里展示指标/delta | 让门禁体现 Agent 项目特性 |
+| PR 标签 | **新增** `gate:pass` / `gate:fail` | 可检索、可演示 |
+| n8n 故障 | fail closed + 评论 | required check 缺失时 PR 不可合并 |
+
+### 必须修的问题
+
+- 现有 `PR门禁操作清单.txt` 含明文 GitHub PAT / DeepSeek key → **立即 revoke/rotate，删除明文**。
+- 硬编码 `linzengyong/pr-gate-test` → 参数化。
+- `base_ref == master` → 默认 `main`，可配置。
+- Python Code 节点 → JS，避免依赖自定义镜像。
+- ruleset 的 Required approvals=0 → 至少 1 个人工 approve。
+- 只靠 LLM 审核 → 加确定性检查 + CI/eval 摘要。
+
 ## 本机环境
 
 项目所有者本机已有 Docker 版 n8n。推荐用独立 compose profile，避免和主 compose 耦合：

@@ -22,6 +22,25 @@
 - n8n 通过 credential store 管理 GitHub token/webhook secret，不写入 workflow JSON。
 - n8n 本体不打包进 MIT 仓库；只提供 compose profile、导入说明、脱敏 workflow JSON。
 
+## 已有工作流（2026-08-17）
+
+`D:\deepseek-harness-workspace\n8n-pr-gate-workflow.json` 已跑通一条双层门禁：
+
+- n8n 定时轮询 open PR → 过滤 base=master → 按 head_sha 去重；
+- 拉 diff → DeepSeek JSON 审核 → PR 评论；
+- 触发 GitHub Actions `ai-gate.yml` 创建 `AI Code Review` check-run；
+- ruleset 要求该 check 通过才能 merge。
+
+复用与修改：
+
+- **复用**双层门禁模式（n8n + Actions check-run + ruleset）；
+- **改成 JS Code 节点**，避免依赖自定义 Python 镜像；
+- **参数化** repo/base branch，默认 `main`；
+- **加人工 approve**（至少 1 人），AI 不能是唯一审批人；
+- **加确定性检查**（secret scan、禁改文件、缺失测试、eval 变化），不只靠 LLM；
+- **加 eval 摘要/PR 标签**，让门禁体现 Agent 项目特性；
+- **加 fail-closed**：n8n/Actions 异常时 PR 不可合并。
+
 ## 备选方案
 
 ### A. 只用 GitHub Actions
