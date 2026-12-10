@@ -54,6 +54,7 @@ ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判
 | 前端 | React + Vite + Ant Design X / agentic-ui + React Flow（只读运行图） |
 | 部署 | Docker Compose + GitHub Actions |
 | 评测 | pytest + 双平台 fixture + 30 条场景 + pass^k |
+| AI-Native DevOps | n8n 外部门禁（Should）：PR webhook → 质量/评测检查 → DeepSeek 风险摘要 → PR 评论/标签 |
 
 ---
 
@@ -61,7 +62,9 @@ ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判
 
 - [MVP 合同](docs/mvp-contract.md) —— 目标、范围、验收、变更控制
 - [技术选型 ADR](docs/adr/0001-tech-stack.md) —— 为什么是这套，不选什么
+- [n8n DevOps 门禁 ADR](docs/adr/0002-n8n-devops-gate.md) —— n8n 的边界：外部门禁，不是 Agent 运行时
 - [AI-Native 开发方式](docs/ai-native.md) —— opencode 开发 + 人工审核的工作流
+- [n8n 门禁搭建说明](infra/n8n/README.md) —— 导入、安全、license
 - [任务拆分 M0–M8](docs/tasks/M0-M8.md) —— 每周交付与 Gate
 - [Post-MVP Backlog](docs/post-mvp.md) —— 明确“以后再说”的想法
 

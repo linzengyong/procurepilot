@@ -38,6 +38,7 @@
 - ❌ 完整 RAG 知识库平台（只做采购政策 + 商品知识 + 可选历史轨迹）
 - ❌ 自部署 Langfuse 全家桶（OTel exporter 即可，Langfuse 为可选后端）
 - ❌ 移动端、国际化、复杂权限系统
+- ❌ n8n 作为 Agent 运行时或业务编排器（n8n 只做外部 DevOps 门禁，见 §10.1）
 
 > 任何新想法先写入 `docs/post-mvp.md`，MVP Gate 前不改范围。
 
@@ -116,6 +117,7 @@
 - 10 并发会话压测 + 页泄漏检查
 - OTel GenAI trace + 可选 Langfuse exporter
 - 简单 YAML 工作流模板编辑（非拖拽）
+- **n8n AI-Native DevOps 门禁**（2–3 天，MVP Gate 后）：PR webhook → 质量/评测检查 → DeepSeek 风险摘要 → PR 评论/标签；人仍保留合并权
 
 ### 5.3 Out（MVP 不做）
 
@@ -307,6 +309,17 @@ RAG 指标：
 - 证据：`docs/ai-native.md` 记录工作流、指标、AI/人类分工；GitHub PR/评论作为证据。
 - 指标：周期时间、PR 大小、review 评论数、测试覆盖、缺陷逃逸率、评测通过率。
 
+### 10.1 n8n AI-Native DevOps 门禁（Should）
+
+定位：**外部编排/报告层，不是 Agent 运行时，也不是 CI 的唯一真相源。**
+
+- GitHub Actions 仍是 CI 的 source of truth；
+- n8n 监听 PR 事件，触发/读取质量门禁，汇总评测指标，调用 DeepSeek 生成风险摘要，回写 PR 评论与标签；
+- 人类保留 approve/merge 权；n8n 不自动合并；
+- 不执行不可信代码；需要执行时走 GitHub Actions runner，不在 n8n 容器里跑；
+- n8n 使用 Sustainable Use License（fair-code），不把 n8n 本体打包进 MIT 仓库，只提供 compose/import 说明；
+- 详见 `docs/adr/0002-n8n-devops-gate.md` 与 `infra/n8n/README.md`。
+
 ---
 
 ## 11. 里程碑与 Gate
@@ -320,6 +333,7 @@ RAG 指标：
 | W5 / M5 | React 流式/审批/运行图 + 15 场景 | 运行图回放完整审批链 |
 | W6 / M6 | 30 场景 + pass^k + 安全指标 + CI/Docker | **MVP Gate 全绿** |
 | W7 / M7 | 视频 + README + 2 博客 + 简历 bullet | 可投递版本 |
+| W7+ / Should | n8n AI-Native DevOps 门禁（2–3 天） | PR 评论/标签可演示 |
 | W8 / M8 | 缓冲 + 模拟面试；冻结功能 | 只修 bug |
 
 **MVP-lite 兜底（W6）**：若 RAG 超时，只保留政策 RAG；若运行图超时，降级为静态图；安全/评估/审批/幂等不可砍。
@@ -360,6 +374,8 @@ RAG 指标：
 | MySQL/Redis 集成 | W2 延期 | Docker Compose + 集成测试；SQLite 仅单测 |
 | AI 生成代码质量 | 返工 | PR 小步、测试先行、人工 review、CI 门禁 |
 | 再次改方向 | 项目失控 | MVP 合同 + 周 Gate + Post-MVP backlog |
+| n8n 门禁变成关键路径 | CI 不稳定/泄密 | 可选 profile；GitHub Actions 为真相源；webhook secret + credential store；不跑不可信代码 |
+| n8n license 混淆 | 公开仓库合规风险 | 不打包 n8n 本体；只提供 compose/import；README 标注 fair-code |
 
 ---
 

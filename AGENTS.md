@@ -16,7 +16,7 @@ procurepilot/
 ├── backend/            # FastAPI + agent runtime + tools + RAG + gateway
 ├── frontend/           # React + Vite + Ant Design X/agentic-ui + React Flow
 ├── fixture/            # 双平台商城 fixture（NorthShop / StarMall）
-├── infra/              # docker-compose、MySQL/Redis/Chroma 配置
+├── infra/              # docker-compose、MySQL/Redis/Chroma、n8n 门禁配置
 ├── eval/               # 场景、checks、harness、报告
 ├── docs/               # 合同、ADR、任务卡、AI-Native
 ├── tests/              # 单元/集成/架构守卫
@@ -38,6 +38,7 @@ procurepilot/
 8. **分层单向**：`app → agent → model`；禁止反向 import；由测试守卫。
 9. **小步提交**：一个 PR 一件事；目标 < 400 行 diff。
 10. **文档同步**：行为/接口/配置变化必须更新 README/ADR/任务卡。
+11. **n8n 边界**：n8n 只做外部 DevOps 门禁/报告，不是 Agent 运行时、不是 CI 真相源；不自动合并；不执行不可信代码；token/secret 只放 credential store。
 
 ## 3. 常用命令（M1 填充）
 

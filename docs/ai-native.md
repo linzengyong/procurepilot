@@ -116,7 +116,41 @@ Spec（合同/任务卡）
 - 鉴权/租户/密钥
 - 审计日志（append-only/hash chain）
 
-## 6. 最终交付的 AI-Native 报告
+## 6. n8n DevOps 门禁（Should，M7+）
+
+定位：n8n 是**外部编排/报告层**，不是 Agent 运行时，也不是 CI 的唯一真相源。
+
+### 工作流
+
+```
+GitHub PR event
+  → n8n Webhook（校验 secret）
+  → 读取 PR 元数据 / 检查结果
+  → 触发或读取 GitHub Actions 质量门禁
+  → 拉取 eval 报告
+  → DeepSeek 生成风险摘要（可选）
+  → PR 评论 + 标签 gate:pass / gate:fail
+  → 人 approve / merge
+```
+
+### 边界
+
+- GitHub Actions 仍是 CI source of truth；n8n 不能替代它。
+- n8n 不执行不可信代码；需要运行时走 Actions runner。
+- n8n 不自动合并/approve；人保留最终权力。
+- n8n 使用 Sustainable Use License（fair-code）；不把 n8n 本体打包进 MIT 仓库。
+- GitHub token / webhook secret 放 n8n credential store，不入库。
+
+### 证据
+
+- PR 评论截图/链接
+- workflow JSON（脱敏）
+- 失败 PR 的 `gate:fail` 记录
+- AI-Native 报告中的“n8n 门禁”一节
+
+> 这是目标 JD 中“n8n/Dify/Coze 类低代码平台”与“AI 辅助研发”的直接证据，但它只是支撑故事，不替代安全/评估主线。
+
+## 7. 最终交付的 AI-Native 报告
 
 MVP 结束时补一节：
 
