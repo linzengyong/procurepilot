@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }} · {{ store.name }}{% endblock %}
+{% block content %}
+<article class="product-detail" data-testid="product-detail" data-sku="{{ product.sku }}">
+  <div class="product-thumb large theme-{{ store.id }}"><span>{{ product.brand }}</span></div>
+  <div class="product-info">
+    <p class="breadcrumb"><a href="/{{ store.id }}" data-testid="back-to-store">← 返回 {{ store.name }}</a></p>
+    <h1 data-testid="product-name">{{ product.name }}</h1>
+    <p class="brand" data-testid="product-brand">{{ product.brand }}</p>
+    <p class="price large" data-testid="product-price">¥{{ product.price }}</p>
+    <ul class="facts">
+      <li>库存：<strong data-testid="product-stock">{{ product.stock }}</strong> 件</li>
+      <li>发货时效：<strong data-testid="product-lead-time">{{ product.lead_time_days }}</strong> 天</li>
+      <li>保修：<strong data-testid="product-warranty">{{ product.warranty_months }}</strong> 个月</li>
+      <li>评分：<strong data-testid="product-rating">{{ product.rating }}</strong></li>
+    </ul>
+    <dl class="specs" data-testid="product-specs">
+      {% for key, value in product.specs.items() %}
+      <dt>{{ key }}</dt><dd>{{ value }}</dd>
+      {% endfor %}
+    </dl>
+    <section class="review-box">
+      <h2>评价摘要</h2>
+      <p data-testid="product-review-summary">{{ product.review_summary }}</p>
+    </section>
+    {% if product.stock > 0 %}
+    <a class="button primary" href="/{{ store.id }}/checkout?sku={{ product.sku }}" data-testid="add-to-cart">加入购物车</a>
+    {% else %}
+    <button type="button" class="button disabled" disabled data-testid="add-to-cart" data-disabled="out_of_stock">暂时缺货</button>
+    {% endif %}
+  </div>
+</article>
+{% endblock %}

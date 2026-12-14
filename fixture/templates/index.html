@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}ProcurePilot Fixture · 双平台合成商城{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>受控双平台 fixture 商城</h1>
+  <p>用于 ProcurePilot 的可复现采购、审批、幂等、对账与审计测试。商品、价格、库存、评价均为合成数据。</p>
+  <div class="store-grid">
+    {% for m in merchants %}
+    <a class="store-card theme-{{ m.theme }}" href="/{{ m.id }}" data-testid="store-link-{{ m.id }}">
+      <span class="store-mark">{{ m.name[0] }}</span>
+      <h2>{{ m.name }}</h2>
+      <p>{{ m.tagline }}</p>
+      <span class="store-cta">进入商城 →</span>
+    </a>
+    {% endfor %}
+  </div>
+  <p class="small hero-note">没有真实品牌 logo、没有支付、没有外网依赖。订单事实以 fixture 服务端数据库与审计链为准。</p>
+</section>
+{% endblock %}
