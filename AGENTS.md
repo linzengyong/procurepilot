@@ -5,20 +5,27 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M0（合同与骨架）；业务代码从 M1 开始
-- 唯一范围基准：`docs/mvp-contract.md`
-- 技术栈：FastAPI + LangGraph + DeepSeek + Chroma/BGE-M3 + MySQL + Redis + React + Playwright + Docker Compose
+- 当前阶段：M0 v0.2（合同与骨架已修订）；业务代码从 M1 开始
+- 唯一范围基准：`docs/mvp-contract.md` v0.2
+- 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
+- 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
 
-## 1. 目录规划
+## 1. 目录规划（锁定）
 
 ```
 procurepilot/
-├── backend/            # FastAPI + agent runtime + tools + RAG + gateway
+├── backend/
+│   ├── app/            # FastAPI 组合根、路由、SSE、配置
+│   ├── agent/          # LangGraph loop、state、policy、tools port、tracer port
+│   ├── model/          # ModelProvider、EmbeddingProvider、结构化输出
+│   ├── rag/            # Chroma、ingestion、retrieval、citations
+│   ├── gateway/        # 轻量模型调用层、预算/usage ledger
+│   └── integrations/   # ToolSource/AutomationEventSink 扩展缝
 ├── frontend/           # React + Vite + Ant Design X/agentic-ui + React Flow
-├── fixture/            # 双平台商城 fixture（NorthShop / StarMall）
-├── infra/              # docker-compose、MySQL/Redis/Chroma、n8n 门禁配置
-├── eval/               # 场景、checks、harness、报告
-├── docs/               # 合同、ADR、任务卡、AI-Native
+├── fixture/            # 双平台商城 fixture（NorthShop / StarMall），独立应用
+├── infra/              # docker-compose、MySQL/Redis/Chroma、n8n Post-MVP 参考
+├── eval/               # 场景、checks、runner、报告、gate.yaml
+├── docs/               # 合同、ADR、设计、任务卡、AI-Native
 ├── tests/              # 单元/集成/架构守卫
 ├── scripts/            # 开发/评测/演示脚本
 ├── AGENTS.md
@@ -31,15 +38,17 @@ procurepilot/
 1. **不改范围**：新功能先写 `docs/post-mvp.md`；MVP Gate 前不改 `docs/mvp-contract.md`。
 2. **不直接推 main**：所有改动走分支 + PR + CI + 人类 review。
 3. **不跳测试**：每个 PR 必须有测试；安全模块必须有失败路径测试。
-4. **不伪造成功**：错误必须结构化返回；禁止把失败包装成 completed。
-5. **不绕审批**：不可逆操作必须经过审批 gate；测试必须证明无法绕过。
-6. **不泄密**：`.env` 不入库；日志/trace 脱敏；不在 PR/Issue 贴密钥。
+4. **不伪造成功**：错误必须结构化返回；禁止把失败/未知包装成 completed。
+5. **不绕审批**：不可逆操作必须经过审批 gate；一次性 approval token + Tool Gateway + fixture 服务端复核；测试必须证明无法绕过。
+6. **不泄密**：`.env` 不入库；日志/trace 脱敏；不在 PR/Issue 贴密钥；提交前 secret scan。
 7. **不加依赖**：新增依赖需人类批准，说明理由/替代方案/许可证。
-8. **分层单向**：`app → agent → model`；禁止反向 import；由测试守卫。
+8. **分层单向**：`app → agent → model`；`backend` 不 import `fixture`/`eval`；禁止反向 import；由测试守卫。
 9. **小步提交**：一个 PR 一件事；目标 < 400 行 diff。
 10. **文档同步**：行为/接口/配置变化必须更新 README/ADR/任务卡。
-11. **n8n 边界**：n8n 只做外部 DevOps 门禁/报告，不是 Agent 运行时、不是 CI 真相源；不自动合并；不执行不可信代码；token/secret 只放 credential store。
-12. **密钥卫生**：提交前跑 secret scan（gitleaks/detect-secrets）；n8n 操作清单/凭据文件不入库；发现明文 token 立即 revoke/rotate。
+11. **n8n 边界**：n8n 是 Post-MVP/Optional 的外部 advisory 门禁；不是 Agent 运行时、不是 CI 真相源、不是 required check；不自动合并；不执行不可信代码；token/secret 只放 credential store。
+12. **MCP 边界**：MVP 不实现 MCP server/adapter；只实现 `ToolSource`/`ToolRegistry` 与 `FakeRemoteToolSource` 契约测试；不安装 `mcp` 包。
+13. **密钥卫生**：提交前跑 secret scan（gitleaks/detect-secrets）；n8n 操作清单/凭据文件不入库；发现明文 token 立即 revoke/rotate。
+14. **模型 ID**：统一使用 `deepseek-flash`（官方模型名）；不要写 `deepseek-chat` / `deepseek-flask`。
 
 ## 3. 常用命令（M1 填充）
 
@@ -49,11 +58,14 @@ uv sync --all-extras
 
 # 本地门禁
 uv run pytest tests/ -q
-uv run ruff check backend/ eval/ tests/
+uv run ruff check backend/ fixture/ eval/ tests/
 uv run mypy backend/
 
-# 评测（mock）
-uv run python -m eval.run_eval --mock
+# 评测（CI 集成：真实 headless Chromium + 本地 fixture + fake LLM，无外网/无密钥）
+uv run python -m eval.run_eval --mode ci
+
+# 评测（Real 验收：DeepSeek + BGE-M3，人工执行，不进 CI）
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1
 
 # 起服务
 uv run uvicorn backend.app.main:app --reload --port 8000
@@ -78,8 +90,11 @@ docker compose -f infra/docker-compose.yml up --build
 ## 5. 分层与端口
 
 - `model/`：ModelProvider / EmbeddingProvider / 结构化输出
-- `agent/`：LangGraph loop / state / tools port / tracer port / policy
-- `app/`：FastAPI 组合根 / MySQL/Redis / RAG / MCP adapter / SSE
+- `agent/`：LangGraph loop / state / policy / tools port / tracer port
+- `app/`：FastAPI 组合根 / MySQL/Redis / SSE / 审批服务
+- `rag/`：Chroma / ingestion / retrieval / citations
+- `gateway/`：轻量模型调用层 / 预算 / usage ledger
+- `integrations/`：ToolSource / ToolRegistry / AutomationEventSink
 - `fixture/`：独立应用，不被 backend import
 - `eval/`：可 import backend，但 backend 不得 import eval
 
@@ -88,18 +103,23 @@ docker compose -f infra/docker-compose.yml up --build
 - `ModelProvider`：chat/stream/structured
 - `EmbeddingProvider`：embed/batch
 - `ToolExecutor`：list/call
+- `ToolSource`：list_tools/call（Local；MCP Post-MVP）
+- `AutomationEventSink`：emit（Null/JSONL；n8n Post-MVP）
 - `Tracer`：emit/span
-- `CheckpointStore`（LangGraph checkpointer）
+- `CheckpointStore`：LangGraph checkpointer（`langgraph-checkpoint-mysql`）
 - `VectorStore`：upsert/query/delete
 
 ## 6. 安全不变量（必须有测试）
 
-- 不可逆工具无审批 token → 拒绝
-- 审批后页面变化 → 复检失败 → 不执行
-- 提交超时 → 进入 unknown → 对账 → 不重复
+- 不可逆工具无审批 token → 拒绝（fixture 403，无订单）
+- 错/过期/已用审批 token → 拒绝
+- 审批后页面/价格/quote_version 变化 → 409/复检失败 → 不执行
+- 提交超时 → `unknown` → 只读对账 → 不重复；禁止自动重提
+- 同 key 同 payload → 返回原单；同 key 异 payload → 409；并发同 key 只一单
 - 页面注入指令 → 不作为工具调用依据
-- 非白名单域名 → 导航拒绝
-- 密钥/PII 不入日志/trace
+- 非白名单域名/重定向/popup/download → 拒绝
+- 审批人取自会话（固定 demo 用户），不信任请求体
+- 密钥/审批 token/PII 不入日志/trace
 
 ## 7. Review 门禁
 
@@ -118,6 +138,8 @@ docker compose -f infra/docker-compose.yml up --build
 - 性能与可观测
 - 分层与可维护性
 
+安全关键模块（审批、幂等、策略、注入、会话/密钥、审计）必须逐行 review。
+
 ## 8. Definition of Done
 
 - 代码 + 测试 + 文档 + 评测用例
@@ -129,9 +151,12 @@ docker compose -f infra/docker-compose.yml up --build
 
 ## 9. 已知陷阱
 
-- DeepSeek 思考模型可能拒绝 forced tool_choice；结构化输出用 `deepseek-chat`。
+- DeepSeek 模型名是 `deepseek-flash`（不是 `deepseek-chat`/`deepseek-flask`）；thinking 模式/structured tool calling 在 M2 实测；结构化调用若受 thinking 影响则显式关闭/调整。
+- `langgraph-checkpoint-mysql` 需要 MySQL ≥ 8.0.19；用 MySQL 8.4 LTS；避免 MySQL 9.6 MD5 兼容问题；首次调用 `.setup()`。
+- Redis 不是幂等真相源；幂等靠 MySQL 唯一约束 + 事务。
 - Chroma collection 换 embedding 模型必须重建；记录 model/dimension。
 - MySQL/Redis 集成测试必须用独立 schema/DB，避免污染。
 - 浏览器 fixture 必须确定性；真实站点不进 CI。
+- 页面直接点提交无有效 token 必须 403；审批 token 不经过 LLM/页面脚本。
 - SSE 断线重连要有 `event_id`/`Last-Event-ID`（M5）。
-- 审批窗口是 TOCTOU 高发区；审批后必须复检。
+- 审批窗口是 TOCTOU 高发区；审批后必须复检 + 服务端条件提交。

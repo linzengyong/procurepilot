@@ -18,7 +18,7 @@ ProcurePilot 是一个面向企业采购场景的有界浏览器 Agent 平台：
 - 审批通过了，但执行前状态已经变了；
 - 任务跑到一半超时，恢复后页面已经不在原状态。
 
-ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判据的流程里，用副作用分类、审批、幂等/对账、TOCTOU 复检和 30 条故障注入评测来证明：**Agent 可以自主操作，但不能越权、不能重复下单、不能假装成功。**
+ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判据的流程里，用确定性 PolicyEngine、一次性审批凭据、服务端条件提交/原子幂等、幂等/对账、TOCTOU 复检和 30 条场景（含故障注入、安全攻击与恢复）来证明：**Agent 可以自主操作，但不能越权、不能重复下单、不能假装成功。**
 
 ---
 
@@ -45,27 +45,31 @@ ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判
 |---|---|
 | Web / API | FastAPI + Pydantic v2 + SSE |
 | Agent | LangGraph（多步 loop + checkpoint + interrupt） |
-| Model | DeepSeek（`deepseek-chat`）+ 轻量 Model Gateway（路由/降级/成本/配额） |
+| Model | DeepSeek **`deepseek-flash`** + 轻量模型调用层（预算/成本/超时/有限重试） |
 | RAG | Chroma + 硅基流动 `BAAI/bge-m3`（备：阿里云百炼 `text-embedding-v4`） |
-| 事务数据 | MySQL 8 + Alembic |
-| 缓存/幂等/限流 | Redis 7 |
+| 事务数据 | MySQL 8.4 + Alembic + `langgraph-checkpoint-mysql` |
+| 缓存/限流 | Redis 7（限流/缓存/快速预检，非幂等真相源） |
 | 浏览器 | Playwright |
-| 工具协议 | MCP adapter（浏览器工具 + 业务只读工具） |
+| 工具扩展 | `ToolSource`/`ToolRegistry` 预留（MCP adapter 为 Post-MVP） |
 | 前端 | React + Vite + Ant Design X / agentic-ui + React Flow（只读运行图） |
 | 部署 | Docker Compose + GitHub Actions |
-| 评测 | pytest + 双平台 fixture + 30 条场景 + pass^k |
-| AI-Native DevOps | n8n 外部门禁（Should）：PR webhook → 质量/评测检查 → DeepSeek 风险摘要 → PR 评论/标签 |
+| 评测 | 三层测试（单元 / CI 集成真实 headless 浏览器 / Real 验收）+ 双平台 fixture + 30 条场景 + pass^k |
+| AI-Native DevOps | 预留 `AutomationEventSink` + `eval/report.json`；n8n 门禁为 Post-MVP/Optional、advisory |
 
 ---
 
 ## 文档
 
-- [MVP 合同](docs/mvp-contract.md) —— 目标、范围、验收、变更控制
+- [MVP 合同](docs/mvp-contract.md) v0.2 —— 目标、范围、状态机、验收、变更控制
 - [技术选型 ADR](docs/adr/0001-tech-stack.md) —— 为什么是这套，不选什么
-- [n8n DevOps 门禁 ADR](docs/adr/0002-n8n-devops-gate.md) —— n8n 的边界：外部门禁，不是 Agent 运行时
+- [状态机与恢复语义 ADR](docs/adr/0003-agent-state-machine.md) —— TaskState、审批边界、checkpointer、恢复
+- [扩展缝 ADR](docs/adr/0004-extension-seams-mcp-n8n.md) —— MCP/n8n 只预留接口，MVP 不实现
+- [n8n DevOps 门禁 ADR](docs/adr/0002-n8n-devops-gate.md) —— n8n 是 Post-MVP 外部 advisory 门禁
+- [Fixture 安全契约](docs/design/security-contract.md) —— 幂等/审批 token/条件提交/对账/审计
+- [评测协议](docs/design/eval-protocol.md) —— 三层测试、30 条场景、pass^k、Gate 阈值
 - [AI-Native 开发方式](docs/ai-native.md) —— opencode 开发 + 人工审核的工作流
-- [n8n 门禁搭建说明](infra/n8n/README.md) —— 导入、安全、license
-- [任务拆分 M0–M8](docs/tasks/M0-M8.md) —— 每周交付与 Gate
+- [n8n 门禁搭建说明](infra/n8n/README.md) —— Post-MVP 参考，导入、安全、license
+- [任务拆分 M0–M8](docs/tasks/M0-M8.md) —— 10 周交付与 Gate
 - [Post-MVP Backlog](docs/post-mvp.md) —— 明确“以后再说”的想法
 
 ---
