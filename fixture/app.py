@@ -61,7 +61,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         app_settings.validate_runtime()
         init_database(engine)
-        seed_products_for_engine(engine, session_factory)
+        # Startup is additive-only so persisted catalog price changes survive restarts;
+        # /_admin/seed and /_admin/reset explicitly restore seed values.
+        seed_products_for_engine(engine, session_factory, overwrite=False)
         try:
             yield
         finally:

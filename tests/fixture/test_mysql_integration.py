@@ -52,8 +52,6 @@ def mysql_app() -> Iterator[FastAPI]:
     engine.dispose()
 
     app = create_app(settings)
-    with TestClient(app):
-        pass
     yield app
 
     engine = app.state.engine

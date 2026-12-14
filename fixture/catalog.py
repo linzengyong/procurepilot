@@ -127,7 +127,7 @@ def _product_values_from_seed(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def seed_catalog(session: Session) -> int:
+def seed_catalog(session: Session, *, overwrite: bool = True) -> int:
     seed = load_seed()
     items = list(seed.get("products", []))
     existing_rows = session.scalars(select(Product)).all()
@@ -140,18 +140,21 @@ def seed_catalog(session: Session) -> int:
         row = existing.get(key)
         if row is None:
             session.add(Product(**values))
-        else:
+        elif overwrite:
             for field, value in values.items():
                 setattr(row, field, value)
-    for key, row in existing.items():
-        if key not in desired_keys:
-            session.delete(row)
+    if overwrite:
+        for key, row in existing.items():
+            if key not in desired_keys:
+                session.delete(row)
     return len(items)
 
 
-def seed_products_for_engine(engine: Engine, session_factory: sessionmaker[Session]) -> int:
+def seed_products_for_engine(
+    engine: Engine, session_factory: sessionmaker[Session], *, overwrite: bool = True
+) -> int:
     with write_guard(engine), session_factory() as session:
-        count = seed_catalog(session)
+        count = seed_catalog(session, overwrite=overwrite)
         session.commit()
         return count
 
