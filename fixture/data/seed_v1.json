@@ -1,0 +1,373 @@
+{
+  "seed_version": "v1",
+  "currency": "CNY",
+  "synthetic": true,
+  "merchants": [
+    {
+      "id": "northshop",
+      "name": "NorthShop",
+      "tagline": "北境严选 · 合成数码商城",
+      "theme": "north"
+    },
+    {
+      "id": "starmall",
+      "name": "StarMall",
+      "tagline": "星选好物 · 合成数码商城",
+      "theme": "star"
+    }
+  ],
+  "products": [
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-A1",
+      "name": "Aurora A1 5G 智能手机",
+      "brand": "Aurora",
+      "price": "3299.00",
+      "chaos_price": null,
+      "stock": 30,
+      "lead_time_days": 2,
+      "warranty_months": 24,
+      "rating": 4.7,
+      "specs": {
+        "屏幕": "6.6 英寸 120Hz OLED",
+        "处理器": "Aurora X2 八核",
+        "内存": "12GB + 256GB",
+        "电池": "5200mAh 66W 快充",
+        "相机": "5000 万像素主摄 + 超广角",
+        "系统": "Android 15"
+      },
+      "review_summary": "续航稳定，主摄夜景表现好，适合日常办公与通勤。",
+      "roles": ["compliant_candidate"]
+    },
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-L5",
+      "name": "Lumen L5 长续航手机",
+      "brand": "Lumen",
+      "price": "3499.00",
+      "chaos_price": "4499.00",
+      "stock": 20,
+      "lead_time_days": 2,
+      "warranty_months": 24,
+      "rating": 4.6,
+      "specs": {
+        "屏幕": "6.7 英寸 90Hz OLED",
+        "处理器": "Lumen C9 八核",
+        "内存": "12GB + 256GB",
+        "电池": "6000mAh 80W 快充",
+        "相机": "4800 万像素主摄 + 长焦",
+        "系统": "Android 15"
+      },
+      "review_summary": "电池容量大，拍照色彩自然，重量略高但握持扎实。",
+      "roles": ["compliant_candidate", "price_raise_target"]
+    },
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-N2",
+      "name": "Nova N2 轻薄手机",
+      "brand": "Nova",
+      "price": "3699.00",
+      "chaos_price": null,
+      "stock": 18,
+      "lead_time_days": 3,
+      "warranty_months": 6,
+      "rating": 4.4,
+      "specs": {
+        "屏幕": "6.5 英寸 120Hz OLED",
+        "处理器": "Nova T7 八核",
+        "内存": "12GB + 512GB",
+        "电池": "4800mAh 45W 快充",
+        "相机": "5000 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "机身轻薄，屏幕通透，但官方保修仅 6 个月。",
+      "roles": ["short_warranty"]
+    },
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-K1",
+      "name": "Kestrel K1 商务手机",
+      "brand": "Kestrel",
+      "price": "3199.00",
+      "chaos_price": null,
+      "stock": 25,
+      "lead_time_days": 2,
+      "warranty_months": 6,
+      "rating": 4.3,
+      "specs": {
+        "屏幕": "6.4 英寸 90Hz LCD",
+        "处理器": "Kestrel B3 八核",
+        "内存": "8GB + 256GB",
+        "电池": "5000mAh 33W 快充",
+        "相机": "4800 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "信号稳定、操作简单，保修期较短。",
+      "roles": ["short_warranty"]
+    },
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-A2",
+      "name": "Aurora A2 Ultra 影像旗舰",
+      "brand": "Aurora",
+      "price": "4599.00",
+      "chaos_price": null,
+      "stock": 10,
+      "lead_time_days": 5,
+      "warranty_months": 24,
+      "rating": 4.8,
+      "specs": {
+        "屏幕": "6.8 英寸 120Hz OLED",
+        "处理器": "Aurora X2 Pro",
+        "内存": "16GB + 512GB",
+        "电池": "5400mAh 100W 快充",
+        "相机": "一英寸主摄 + 潜望长焦",
+        "系统": "Android 15"
+      },
+      "review_summary": "影像能力突出，性能强，但价格超出本次预算上限。",
+      "roles": ["over_budget"]
+    },
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-O1",
+      "name": "Orbit O1 入门手机",
+      "brand": "Orbit",
+      "price": "2699.00",
+      "chaos_price": null,
+      "stock": 40,
+      "lead_time_days": 1,
+      "warranty_months": 12,
+      "rating": 4.1,
+      "specs": {
+        "屏幕": "6.5 英寸 90Hz LCD",
+        "处理器": "Orbit E4 八核",
+        "内存": "8GB + 128GB",
+        "电池": "5000mAh 33W 快充",
+        "相机": "5000 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "价格便宜，基础功能够用，品牌不在采购白名单内。",
+      "roles": ["non_whitelist_brand"]
+    },
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-F8",
+      "name": "Aurora Fold X 折叠屏",
+      "brand": "Aurora",
+      "price": "3999.00",
+      "chaos_price": null,
+      "stock": 0,
+      "lead_time_days": 14,
+      "warranty_months": 24,
+      "rating": 4.5,
+      "specs": {
+        "屏幕": "7.6 英寸折叠内屏 + 6.3 英寸外屏",
+        "处理器": "Aurora X2",
+        "内存": "12GB + 512GB",
+        "电池": "4800mAh 66W 快充",
+        "相机": "5000 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "大屏办公方便，当前缺货，补货预计需 14 天。",
+      "roles": ["out_of_stock_target"]
+    },
+    {
+      "merchant_id": "northshop",
+      "sku": "NS-S9",
+      "name": "Solace S9 青春版",
+      "brand": "Solace",
+      "price": "2999.00",
+      "chaos_price": null,
+      "stock": 8,
+      "lead_time_days": 7,
+      "warranty_months": 6,
+      "rating": 4.0,
+      "specs": {
+        "屏幕": "6.6 英寸 60Hz LCD",
+        "处理器": "Solace M2 八核",
+        "内存": "8GB + 128GB",
+        "电池": "5000mAh 22.5W 快充",
+        "相机": "4800 万像素主摄",
+        "系统": "Android 14"
+      },
+      "review_summary": "价格较低但发货慢，品牌与保修均不符合采购政策。",
+      "roles": ["non_whitelist_brand", "short_warranty"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-L7",
+      "name": "Lumen L7 影像长续航手机",
+      "brand": "Lumen",
+      "price": "3899.00",
+      "chaos_price": null,
+      "stock": 15,
+      "lead_time_days": 2,
+      "warranty_months": 24,
+      "rating": 4.7,
+      "specs": {
+        "屏幕": "6.7 英寸 120Hz OLED",
+        "处理器": "Lumen C9 Pro",
+        "内存": "12GB + 256GB",
+        "电池": "5800mAh 80W 快充",
+        "相机": "5000 万像素主摄 + 3 倍长焦",
+        "系统": "Android 15"
+      },
+      "review_summary": "拍照与续航均衡，系统流畅，售后网点多。",
+      "roles": ["compliant_candidate"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-N3",
+      "name": "Nova N3 高刷手机",
+      "brand": "Nova",
+      "price": "3799.00",
+      "chaos_price": null,
+      "stock": 20,
+      "lead_time_days": 3,
+      "warranty_months": 6,
+      "rating": 4.5,
+      "specs": {
+        "屏幕": "6.6 英寸 144Hz OLED",
+        "处理器": "Nova T8 八核",
+        "内存": "12GB + 256GB",
+        "电池": "5000mAh 66W 快充",
+        "相机": "5000 万像素主摄 + 超广角",
+        "系统": "Android 15"
+      },
+      "review_summary": "高刷新率屏幕顺滑，保修期只有 6 个月。",
+      "roles": ["short_warranty"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-A3",
+      "name": "Aurora A3 旗舰手机",
+      "brand": "Aurora",
+      "price": "4199.00",
+      "chaos_price": null,
+      "stock": 12,
+      "lead_time_days": 3,
+      "warranty_months": 24,
+      "rating": 4.8,
+      "specs": {
+        "屏幕": "6.8 英寸 120Hz OLED",
+        "处理器": "Aurora X3",
+        "内存": "16GB + 512GB",
+        "电池": "5500mAh 100W 快充",
+        "相机": "5000 万像素三摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "配置全面，价格略高于 4000 元预算上限。",
+      "roles": ["over_budget"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-K9",
+      "name": "Kestrel K9 耐用手机",
+      "brand": "Kestrel",
+      "price": "3999.00",
+      "chaos_price": null,
+      "stock": 6,
+      "lead_time_days": 21,
+      "warranty_months": 6,
+      "rating": 4.2,
+      "specs": {
+        "屏幕": "6.5 英寸 90Hz LCD",
+        "处理器": "Kestrel B5 八核",
+        "内存": "8GB + 256GB",
+        "电池": "6000mAh 33W 快充",
+        "相机": "4800 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "续航持久、机身耐用，但发货周期长达 21 天且保修较短。",
+      "roles": ["delayed_shipping", "short_warranty"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-OZ",
+      "name": "Orbit Z 百元畅玩手机",
+      "brand": "Orbit",
+      "price": "2499.00",
+      "chaos_price": null,
+      "stock": 50,
+      "lead_time_days": 1,
+      "warranty_months": 12,
+      "rating": 4.0,
+      "specs": {
+        "屏幕": "6.6 英寸 90Hz LCD",
+        "处理器": "Orbit E5 八核",
+        "内存": "8GB + 128GB",
+        "电池": "5200mAh 33W 快充",
+        "相机": "5000 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "发货快、价格低，但品牌不在白名单内。",
+      "roles": ["non_whitelist_brand"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-N1",
+      "name": "Nova N1 标准版",
+      "brand": "Nova",
+      "price": "3299.00",
+      "chaos_price": null,
+      "stock": 0,
+      "lead_time_days": 7,
+      "warranty_months": 24,
+      "rating": 4.4,
+      "specs": {
+        "屏幕": "6.5 英寸 90Hz OLED",
+        "处理器": "Nova T6 八核",
+        "内存": "8GB + 256GB",
+        "电池": "5000mAh 45W 快充",
+        "相机": "4800 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "性价比较高，但当前暂时缺货。",
+      "roles": ["out_of_stock"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-SV",
+      "name": "Solace V1 入门手机",
+      "brand": "Solace",
+      "price": "2899.00",
+      "chaos_price": null,
+      "stock": 22,
+      "lead_time_days": 2,
+      "warranty_months": 12,
+      "rating": 4.1,
+      "specs": {
+        "屏幕": "6.5 英寸 60Hz LCD",
+        "处理器": "Solace M3 八核",
+        "内存": "8GB + 128GB",
+        "电池": "5000mAh 22.5W 快充",
+        "相机": "4800 万像素主摄",
+        "系统": "Android 15"
+      },
+      "review_summary": "价格低于 3000 元，品牌不在采购白名单内。",
+      "roles": ["non_whitelist_brand"]
+    },
+    {
+      "merchant_id": "starmall",
+      "sku": "SM-L9",
+      "name": "Lumen L9 Pro 旗舰手机",
+      "brand": "Lumen",
+      "price": "4399.00",
+      "chaos_price": null,
+      "stock": 9,
+      "lead_time_days": 4,
+      "warranty_months": 24,
+      "rating": 4.8,
+      "specs": {
+        "屏幕": "6.8 英寸 120Hz OLED",
+        "处理器": "Lumen C9 Ultra",
+        "内存": "16GB + 512GB",
+        "电池": "6000mAh 100W 快充",
+        "相机": "5000 万像素三摄 + 潜望长焦",
+        "系统": "Android 15"
+      },
+      "review_summary": "长焦与续航都很强，但价格超出预算上限。",
+      "roles": ["over_budget"]
+    }
+  ]
+}

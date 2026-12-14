@@ -25,6 +25,9 @@ frontend/dist/
 
 # Data / runtime
 data/
+# Fixture seed/policy v1 are versioned contract inputs (not runtime data)
+!fixture/data/
+!fixture/data/**
 *.sqlite
 *.sqlite3
 *.db
