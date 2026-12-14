@@ -30,7 +30,7 @@ services:
     environment:
       FIXTURE_DATABASE_URL: mysql+pymysql://${MYSQL_USER:-procurepilot}:${MYSQL_PASSWORD:-procurepilot}@mysql:3306/${MYSQL_DATABASE:-procurepilot}?charset=utf8mb4
       FIXTURE_APPROVAL_SECRET: ${FIXTURE_APPROVAL_SECRET:-dev-only-approval-secret-change-me}
-      FIXTURE_DEV_MODE: ${FIXTURE_DEV_MODE:-true}
+      FIXTURE_DEV_MODE: ${FIXTURE_DEV_MODE:-false}
       FIXTURE_ADMIN_TOKEN: ${FIXTURE_ADMIN_TOKEN:-dev-only-change-me}
     ports:
       - "8100:8100"

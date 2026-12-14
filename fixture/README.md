@@ -13,17 +13,18 @@
 ```bash
 uv sync --all-extras
 
-# 方式 A：SQLite 零依赖本地开发（bash）
+# 方式 A：SQLite 零依赖本地开发（bash）；FIXTURE_DEV_MODE 默认 false
 FIXTURE_DATABASE_URL="sqlite:///./data/fixture.db" \
 FIXTURE_APPROVAL_SECRET="dev-only-approval-secret-change-me" \
-FIXTURE_DEV_MODE=true \
+FIXTURE_DEV_MODE=false \
 FIXTURE_ADMIN_TOKEN="dev-only-change-me" \
 uv run uvicorn fixture.main:app --host 0.0.0.0 --port 8100
 
-# 方式 B：Docker Compose（fixture + MySQL 8.4）
+# 方式 B：Docker Compose（fixture + MySQL 8.4）；FIXTURE_DEV_MODE 默认 false
 docker compose -f infra/docker-compose.yml up --build
 ```
 
+- `FIXTURE_DEV_MODE` 默认关闭；仅本地 M1a 手工 demo 需要 `POST /_dev/approval-token` 签发测试令牌时，显式设置 `FIXTURE_DEV_MODE=true`（Compose 可在 `.env` 覆盖或 `FIXTURE_DEV_MODE=true docker compose -f infra/docker-compose.yml up --build`）。M1b 起审批令牌由 backend Approval Service 签发，保持默认 `false`。
 - 健康检查：`GET /healthz`；OpenAPI：`/docs`、`/openapi.json`；OpenAPI 路由与数据模型以应用为准。
 - 启动时自动建表并**幂等**加载 `fixture/data/seed_v1.json` 到 `fixture_products`；`policy_v1.json` 为只读政策文件。
 - 环境变量（均可从 `.env` 读取；`.env.example` 只有占位符）：
@@ -32,7 +33,7 @@ docker compose -f infra/docker-compose.yml up --build
 |---|---|
 | `FIXTURE_DATABASE_URL` | 默认 `sqlite:///./data/fixture.db`；Compose 使用 `mysql+pymysql://...` |
 | `FIXTURE_APPROVAL_SECRET` | HMAC 密钥；为空时启动失败（fail-closed）；不要使用真实生产密钥 |
-| `FIXTURE_DEV_MODE` | 默认 `false`；仅 `true` 时开放 `POST /_dev/approval-token` |
+| `FIXTURE_DEV_MODE` | 默认 `false`；仅显式 `true` 时开放 `POST /_dev/approval-token`（M1a 本地手工 demo stub；M1b 用 backend Approval Service） |
 | `FIXTURE_ADMIN_TOKEN` | `/_chaos`、`/_admin/*` 的管理令牌（`X-Admin-Token` 或 Bearer）；为空则管理接口拒绝 |
 
 ## 页面与 `data-testid`
@@ -117,7 +118,7 @@ docker compose -f infra/docker-compose.yml up --build
 - 兼容说明：`docs/design/security-contract.md` §3 写的是 `expires_at`，任务卡写的是 `exp`（unix 秒）。dev 签发同时写入 `exp` 与 `expires_at`（同值）；校验接受任一，若两者同时存在则必须相等。M1b 签发只带 `exp` 或只带 `expires_at` 均可被 fixture 接受。
 - 校验顺序：格式/签名 → claims 合法 → 未过期 → `action` → 请求 `quote_version/amount` → 草稿快照 `payload_hash` → 条件提交 → 幂等/一次性消费（事务内）。
 - 令牌原文不写日志、不写审计、不存表；`fixture_used_tokens` 只存 `jti/run_id/action/payload_hash/quote_version/amount/approver_id/exp/order_id/consumed_at`。
-- `POST /_dev/approval-token`（仅 `FIXTURE_DEV_MODE=true`）：请求 `{"draft_id":"...","run_id":"...","approver_id":"...","action":"submit_order","expires_in_seconds":300}`；按草稿当前报价签发；`expires_in_seconds` 可为负（测试过期）。返回令牌与 claims 摘要；审计只记录 `jti` 等元数据（`approval_token_issued`）。
+- `POST /_dev/approval-token`（仅显式 `FIXTURE_DEV_MODE=true`；M1a 本地 demo/测试 stub，M1b 由 backend Approval Service 替换）：请求 `{"draft_id":"...","run_id":"...","approver_id":"...","action":"submit_order","expires_in_seconds":300}`；按草稿当前报价签发；`expires_in_seconds` 可为负（测试过期）。返回令牌与 claims 摘要；审计只记录 `jti` 等元数据（`approval_token_issued`）。
 
 ### 审计与 hash chain
 
@@ -135,7 +136,7 @@ docker compose -f infra/docker-compose.yml up --build
 
 | 场景 | 层 | 确定性行为 |
 |---|---|---|
-| `price_changed_after_approval` | API | 对 `price_raise_target`（`NS-L5`）草稿：首次提交时把商品价改为 `chaos_price`（4499.00），草稿 `quote_version + 1`、`payload_hash/expected_total` 更新并写 `price_changed` 审计；本次提交返回 `409 price_changed`。已按灾变价创建的新草稿不再重复涨价，可重新审批后成功下单。 |
+| `price_changed_after_approval` | API | 对 `price_raise_target`（`NS-L5`）草稿：仅当 token 已绑定到该草稿快照（`payload_hash` 匹配）且 `idempotency_key` 与草稿一致、且无既有订单回放/冲突时，首次提交才把商品价改为 `chaos_price`（4499.00），草稿 `quote_version + 1`、`payload_hash/expected_total` 更新并写 `price_changed` 审计；本次提交返回 `409 price_changed`。错误/未绑定 token、key 不匹配、幂等回放/冲突均不改价、不写 `price_changed`。已按灾变价创建的新草稿不再重复涨价，可重新审批后成功下单。 |
 | `submit_timeout_after_commit` | API | 首次成功创建订单后提交事务，再记录 `submit_timeout_after_commit` 审计并返回 `504`（不返回 `order_id`、不自动重试）；`GET /api/orders?idempotency_key=...` 可查到 `awaiting_payment`。同 key 重试走幂等回放返回原单 `200`。 |
 | `duplicate_submit` | API | 成功创建订单后服务端模拟一次重复提交：只保留一单，追加 `order_duplicate_replay` 审计，响应 `duplicate_submit_simulated: true`。 |
 | `modal_after_snapshot` | 页面 | 结算页含 `blocking-modal`（初始 hidden），JS 400ms 后显示；`modal-close` 可关闭。 |
