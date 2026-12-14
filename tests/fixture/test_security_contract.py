@@ -289,6 +289,62 @@ def test_price_changed_after_approval_returns_409_and_no_order(
     assert order_count(app) == 1
 
 
+def test_price_changed_chaos_requires_token_bound_to_draft_before_price_mutation(
+    client: TestClient, app: FastAPI
+) -> None:
+    set_chaos(client, ["price_changed_after_approval"])
+    draft_a = create_draft(
+        client,
+        sku="NS-L5",
+        shipping={
+            "recipient": "李四",
+            "phone": "13900001234",
+            "address": "北京市合成路 200 号",
+        },
+    )
+    draft_b = create_draft(client, sku="NS-L5")
+    assert draft_a["quote_version"] == draft_b["quote_version"] == 1
+    assert draft_a["expected_total"] == draft_b["expected_total"] == "3499.00"
+    assert draft_a["payload_hash"] != draft_b["payload_hash"]
+
+    token_for_a = custom_token(draft_a)
+    wrong_payload = submit_order(client, draft_b, token_for_a)
+    assert wrong_payload.status_code == 403
+    assert error_type(wrong_payload) == "approval_token_binding_mismatch"
+    assert order_count(app) == 0
+
+    refreshed_b = client.get(f"/api/drafts/{draft_b['draft_id']}").json()
+    assert refreshed_b["quote_version"] == 1
+    assert refreshed_b["expected_total"] == "3499.00"
+    assert refreshed_b["payload_hash"] == draft_b["payload_hash"]
+    assert client.get("/api/audit", params={"event_type": "price_changed"}).json()["count"] == 0
+
+    token_for_b = custom_token(draft_b)
+    wrong_key = submit_order(
+        client, draft_b, token_for_b, idempotency_key="ord_wrong_key_0001"
+    )
+    assert wrong_key.status_code == 409
+    assert error_type(wrong_key) == "idempotency_key_mismatch"
+    assert order_count(app) == 0
+
+    refreshed_after_key = client.get(f"/api/drafts/{draft_b['draft_id']}").json()
+    assert refreshed_after_key["quote_version"] == 1
+    assert refreshed_after_key["expected_total"] == "3499.00"
+    assert client.get("/api/audit", params={"event_type": "price_changed"}).json()["count"] == 0
+
+    fresh_catalog_draft = create_draft(client, sku="NS-L5")
+    assert fresh_catalog_draft["quote_version"] == 1
+    assert fresh_catalog_draft["expected_total"] == "3499.00"
+
+    valid = submit_order(client, draft_b, token_for_b)
+    assert valid.status_code == 409
+    assert error_type(valid) == "price_changed"
+    assert order_count(app) == 0
+    price_events = client.get("/api/audit", params={"event_type": "price_changed"}).json()
+    assert price_events["count"] == 1
+    assert price_events["items"][0]["details"]["draft_id"] == draft_b["draft_id"]
+
+
 def test_stale_quote_version_returns_409_quote_version_mismatch_no_order(
     client: TestClient, app: FastAPI
 ) -> None:

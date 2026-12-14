@@ -205,6 +205,24 @@ class FixtureService:
                 )
             return self._draft_response(draft)
 
+    def _copy_draft(self, draft: Draft) -> Draft:
+        return Draft(
+            draft_id=draft.draft_id,
+            merchant_id=draft.merchant_id,
+            sku=draft.sku,
+            qty=draft.qty,
+            idempotency_key=draft.idempotency_key,
+            quote_version=draft.quote_version,
+            unit_price_cents=draft.unit_price_cents,
+            shipping_fee_cents=draft.shipping_fee_cents,
+            expected_total_cents=draft.expected_total_cents,
+            payload_hash=draft.payload_hash,
+            payload_json=draft.payload_json,
+            chaos_price_applied=draft.chaos_price_applied,
+            created_at=draft.created_at,
+            updated_at=draft.updated_at,
+        )
+
     def _draft_response(self, draft: Draft) -> DraftResponse:
         return DraftResponse(
             draft_id=draft.draft_id,
@@ -519,9 +537,6 @@ class FixtureService:
                 suggested_fix="create a draft before submitting an order",
             )
 
-        if "price_changed_after_approval" in get_chaos(self.engine):
-            self._maybe_apply_price_change(req.draft_id)
-
         with self.session_factory() as session:
             draft = session.get(Draft, req.draft_id)
             if draft is None:
@@ -603,22 +618,7 @@ class FixtureService:
                     Order.idempotency_key == req.idempotency_key,
                 )
             ).one_or_none()
-            draft_snapshot = Draft(
-                draft_id=draft.draft_id,
-                merchant_id=draft.merchant_id,
-                sku=draft.sku,
-                qty=draft.qty,
-                idempotency_key=draft.idempotency_key,
-                quote_version=draft.quote_version,
-                unit_price_cents=draft.unit_price_cents,
-                shipping_fee_cents=draft.shipping_fee_cents,
-                expected_total_cents=draft.expected_total_cents,
-                payload_hash=draft.payload_hash,
-                payload_json=draft.payload_json,
-                chaos_price_applied=draft.chaos_price_applied,
-                created_at=draft.created_at,
-                updated_at=draft.updated_at,
-            )
+            draft_snapshot = self._copy_draft(draft)
 
         if existing is not None:
             if existing.payload_hash != snapshot.payload_hash:
@@ -669,6 +669,29 @@ class FixtureService:
                 details={"jti": claims.jti, "approver_id": claims.approver_id},
                 suggested_fix="use the idempotency_key generated when the draft was created",
             )
+
+        # Price chaos runs only after the token is bound to this draft snapshot
+        # (payload_hash) and the request carries the draft's idempotency_key; replays
+        # and rejected bindings/conflicts never mutate prices or write price_changed.
+        if "price_changed_after_approval" in get_chaos(self.engine):
+            self._maybe_apply_price_change(req.draft_id)
+
+        with self.session_factory() as session:
+            current_draft = session.get(Draft, req.draft_id)
+            if current_draft is None:
+                self._reject_submit(
+                    status_code=404,
+                    error_type="draft_not_found",
+                    message=f"draft {req.draft_id} was not found",
+                    req=req,
+                    actor=actor,
+                    idempotency_key=req.idempotency_key,
+                    payload_hash=snapshot.payload_hash,
+                    quote_version=req.quote_version,
+                    details={"jti": claims.jti, "approver_id": claims.approver_id},
+                    suggested_fix="create a draft before submitting an order",
+                )
+            draft_snapshot = self._copy_draft(current_draft)
 
         if decimal_to_cents(req.expected_total) != draft_snapshot.expected_total_cents:
             self._reject_submit(
