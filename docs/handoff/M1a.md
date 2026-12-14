@@ -49,10 +49,21 @@
 2. **Dev mode 默认收紧**：`infra/docker-compose.yml` 与 `.env.example` 的 `FIXTURE_DEV_MODE` 默认改为 `false` 并注明仅本地 M1a 手工 demo 可临时设 `true`、M1b 用 backend Approval Service；`fixture/README.md` 启动说明同步；测试中显式 `dev_mode=True` 不变。
 3. **涨价时序修复**：`submit_order` 将 `_maybe_apply_price_change` 移到 token 绑定该草稿快照（`payload_hash`）+ `idempotency_key` 与草稿匹配之后；既有订单回放/冲突、key 不匹配、错误绑定均不改价不写 `price_changed`；触发后重读 draft 再做条件提交校验。新增测试 `test_price_changed_chaos_requires_token_bound_to_draft_before_price_mutation` 覆盖错误 payload_hash（403、草稿价/版本不变、无 `price_changed` 审计）与错误 key（409、同样不改价），并验证有效 token 仍触发 409。
 
+## 主 Agent 复核结果（2026-12-15）
+
+- Docker daemon 恢复后，主 Agent 实跑：
+  - `docker compose -f infra/docker-compose.yml up -d --build`：成功；`infra-mysql-1`（mysql:8.4，healthy）+ `infra-fixture-1`（healthy，8100）。
+  - Fixture 容器 smoke：`/healthz` 200；`/northshop?q=Lumen` 200 含 Lumen；无 token `POST /api/orders` → 403。
+  - 独立测试库 `procurepilot_test` 上 `TEST_DATABASE_URL=... uv run pytest -m mysql -q`：首次失败为测试 helper 的 admin token 与 MySQL 测试 settings 不一致（401 admin_unauthorized）；修复 `set_chaos` 支持 headers 后 **3 passed**。
+  - 带 MySQL 全量：`TEST_DATABASE_URL=... uv run pytest -q` → **37 passed**。
+- 其余复核：`ruff` / `mypy` 通过；secret scan exit 0；`docker compose config --quiet` exit 0。
+- 结论：M1a 可合并（等待项目所有者最终 review）；容器在验证后已停止。
+
 ## 未完成 / 风险 / 下一步
 
-- **阻塞待复核**：Docker daemon 仍未启动 → 未执行 `docker build -f fixture/Dockerfile .`、`docker compose up --build`、MySQL 8.4 `pytest -m mysql`。请主 Agent 执行：`docker build -f fixture/Dockerfile .`；`docker compose -f infra/docker-compose.yml up --build`（默认 dev mode false；M1a 本地手工 demo 需 `/_dev/approval-token` 时显式 `FIXTURE_DEV_MODE=true`）；`TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" uv run pytest -m mysql -q`（测试会 drop/create 表，请用独立测试库）。
-- MySQL 行锁/唯一约束/并发审计链逻辑已按 MySQL 语义实现但未实机跑；`test_mysql_integration.py` 覆盖并发同 key 一单、并发不同 key 审计链、已用 token 跨 key、涨价 409、reset。
+- GitHub Actions 尚未在远程实际运行（仓库未推送）；CI 配置静态检查/本地等价命令已通过。
+- MySQL 集成测试已在 MySQL 8.4 容器实跑通过；后续 CI 需确认 GitHub Actions service 环境一致。
+- Docker 镜像构建已通过 compose 实跑；后续如改依赖/文件需重新验证。
 - SQLite 仅单进程/测试；生产式运行用 MySQL。M1b 需把 `fixture` 路由/错误码/令牌 claims 与 README 对齐（尤其 `exp`/`expires_at` 与金额字符串）。
 
 ## 需要主 Agent 重点 review 的文件

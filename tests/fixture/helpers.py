@@ -97,8 +97,17 @@ def submit_order(
     return client.post("/api/orders", json=submit_body(draft, token, **overrides))
 
 
-def set_chaos(client: TestClient, scenarios: list[str]) -> dict[str, Any]:
-    response = client.post("/_chaos", json={"scenarios": scenarios}, headers=ADMIN_HEADERS)
+def set_chaos(
+    client: TestClient,
+    scenarios: list[str],
+    *,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    response = client.post(
+        "/_chaos",
+        json={"scenarios": scenarios},
+        headers=headers or ADMIN_HEADERS,
+    )
     assert response.status_code == 200, response.text
     payload: dict[str, Any] = response.json()
     return payload

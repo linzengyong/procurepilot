@@ -148,7 +148,7 @@ def test_mysql_used_token_rejected_across_keys_and_price_change_409(
     assert error_type(reused) == "approval_token_used"
     assert _count_orders(mysql_app) == 1
 
-    set_chaos(mysql_client, ["price_changed_after_approval"])
+    set_chaos(mysql_client, ["price_changed_after_approval"], headers=_admin_headers())
     price_draft = create_draft(mysql_client, sku="NS-L5")
     price_token = issue_token(mysql_client, price_draft["draft_id"])
     rejected = submit_order(mysql_client, price_draft, price_token["approval_token"])
