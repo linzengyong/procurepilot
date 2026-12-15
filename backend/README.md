@@ -1,0 +1,182 @@
+# ProcurePilot Backend (M1b1)
+
+FastAPI 后端最小核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。
+
+明确不在 M1b1 范围：真实 DeepSeek/LLM、Playwright、MCP/n8n、RAG、Model Gateway、React、eval 5 条场景（M1b2/M2 及以后）。`backend/model/` 仅占位。
+
+## 目录
+
+```
+backend/
+  app/        # FastAPI 组合根(factory/main)、路由、配置、DB、Redis 限流、FixtureClient、demo auth、审计
+  agent/      # state_machine.py、approval.py(HMAC 签发)、scripted.py(脚本化 Agent)、canonical/redaction
+  model/      # M2 占位，无 LLM 代码
+  migrations/ # Alembic env.py + versions/0001_initial_schema.py
+  Dockerfile  # python:3.12-slim + uv，非 root，uvicorn 8000
+alembic.ini   # 根目录 Alembic 配置
+```
+
+依赖方向：`app → agent → model`；`backend` 生产代码不 import `fixture`/`eval`（由 `tests/backend/test_scripted_architecture.py` 守卫）。
+
+## 启动
+
+### Docker Compose（推荐）
+
+```bash
+cp .env.example .env   # 修改占位符；APPROVAL_SIGNING_SECRET 与 FIXTURE_ADMIN_TOKEN 必须显式设置
+docker compose -f infra/docker-compose.yml up -d --build
+```
+
+- compose 启动 `mysql`(8.4) + `redis`(7) + `fixture`(8100) + `backend`(8000)，全部端口绑定 `127.0.0.1`；
+- `APPROVAL_SIGNING_SECRET` 同时注入 backend 与 fixture（fixture 的 `FIXTURE_APPROVAL_SECRET`），未设置时 compose 直接报错（fail-closed）；
+- backend 容器启动先执行 `alembic upgrade head` 再启动 uvicorn；
+- health：`GET http://127.0.0.1:8000/healthz`；`GET http://127.0.0.1:8100/healthz`；OpenAPI：`http://127.0.0.1:8000/docs`。
+
+### 本地 uv
+
+```bash
+uv sync --all-extras
+export APPROVAL_SIGNING_SECRET="dev-only-approval-secret-change-me"   # 仅本地占位符
+export DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@localhost:3306/procurepilot?charset=utf8mb4"
+export REDIS_URL="redis://localhost:6379/0"
+export FIXTURE_BASE_URL="http://localhost:8100"
+uv run alembic upgrade head
+uv run uvicorn backend.app.main:app --reload --port 8000
+```
+
+本地同时起 fixture 时需保证 fixture 的 `FIXTURE_APPROVAL_SECRET` 与 backend 的 `APPROVAL_SIGNING_SECRET` 同值，且 `FIXTURE_DEV_MODE=false`（审批 token 只由 backend 签发）。`uv run alembic upgrade head` 使用 `DATABASE_URL`（或 `MYSQL_*` 拼装，见 `backend/app/config.py`）；测试/脚本可传 `ALEMBIC_DATABASE_URL`。
+
+## 环境变量（`backend/app/config.py`）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `APP_ENV` / `APP_HOST` / `APP_PORT` / `APP_LOG_LEVEL` | `dev` / `0.0.0.0` / `8000` / `INFO` | 基础配置 |
+| `DATABASE_URL` | 空 | `mysql+pymysql://...`；为空时由 `MYSQL_HOST/PORT/DATABASE/USER/PASSWORD` 拼装 |
+| `REDIS_URL` | `redis://localhost:6379/0` | 限流/健康检查；非幂等真相源 |
+| `FIXTURE_BASE_URL` | `http://localhost:8100` | fixture 服务基址 |
+| `FIXTURE_ADMIN_TOKEN` | 空 | fixture 管理/审计接口用（当前切片未调用 admin 接口，compose 强制显式提供） |
+| `FIXTURE_TIMEOUT_SECONDS` | `5` | FixtureClient 超时；`/healthz` 探测超时 2s |
+| `APPROVAL_SIGNING_SECRET` | **空，必须显式配置** | HMAC 密钥，空/空白启动即失败（构造 `create_app`/导入 `backend.app.main` 抛 `RuntimeError`）；须与 fixture `FIXTURE_APPROVAL_SECRET` 同值 |
+| `APPROVAL_TIMEOUT_SECONDS` | `600` | 审批窗口（秒）；`expires_at = int(now) + timeout` |
+| `MAX_STEPS` / `MAX_TOKENS_PER_RUN` / `MAX_SECONDS_PER_RUN` | `30` / `80000` / `300` | 写入 `runs.budget_json`；M1b1 仅记录不强制 |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Redis 固定窗口长度 |
+| `RATE_LIMIT_CREATE_RUN_MAX` / `RATE_LIMIT_APPROVAL_MAX` | `60` / `120` | 每个 demo 用户在窗口内的 `POST /api/runs` / 审批动作（approve+reject 合计）上限 |
+
+`.env` 不入库；`.env.example` 只有本地占位符。`main.py` 模块级 `app = create_app()` 在缺少 `APPROVAL_SIGNING_SECRET` 时导入失败（fail-closed）；测试/嵌入请用 `backend.app.factory.create_app(settings, ...)`。
+
+## Demo 会话与权限（MVP 无真实 auth/RBAC）
+
+请求头 `X-Demo-User` 必须存在：
+- `employee`（员工）：仅可 `POST /api/runs`；
+- `manager`（主管）：仅可 `approve` / `reject`；
+- `finance`（财务）：只读查询任意 run/approval。
+- 缺失/空白 → `401 demo_user_required`；未知 → `401 unknown_demo_user`；角色不匹配 → `403 role_forbidden`。
+- 审批人 `approver_id` 只取自会话（`manager`）；`approve`/`reject` 请求体中的 `approver_id` 被忽略，不信任请求体。
+- `GET /api/runs`、`GET /api/runs/{id}`、`GET /api/approvals/{id}`、`GET /api/audit/verify` 需要任意已知 demo 用户；`GET /healthz` 无需身份。
+
+## API
+
+所有错误（除 `/healthz`）统一为 `{"error": {"error_type","message","retryable","suggested_fix", ...extra}}`；涉及 run 状态时额外带顶层 `"run"` 摘要。金额为两位小数字符串。认证审批 token 不出现在任何 API 响应/DB 列/日志里。
+
+| 方法/路径 | 角色 | 说明 |
+|---|---|---|
+| `GET /healthz` | 无 | `{status,database,redis,fixture}`；仅当三者均为 `ok` 时 HTTP 200 `status=ok`；任一失败返回 HTTP 503 `status=degraded`（DB 失败也标 degraded 并给 `database=error`；不假装 ok）。Redis 仅限流/健康，限流在 Redis 不可用时 fail-open（日志 warning），正确性不依赖 Redis |
+| `POST /api/runs` | employee | 请求 `task`、`merchant_id`、`sku`、`qty`（默认 1）、`shipping`/`invoice`（提供合理合成默认，可显式指定）。脚本化 Agent 调 fixture `POST /api/drafts`，落库 run/steps/approval（pending），审计 `run_created`/`draft_created`/`approval_requested`。返回 `run_id`、`task_state=awaiting_approval`、`run_status=paused`、`stop_reason=awaiting_approval`、`approval_id`、`draft` 摘要、`approval` 摘要。fixture 4xx 透传结构化错误（run `failed` + `run_failed`）；fixture 不可达 `503 fixture_unavailable`（run `failed`） |
+| `POST /api/approvals/{id}/approve` | manager | 检查 `pending` + 未过期 (`now >= expires_at` → `409 approval_expired`，不签发 token，审批默认拒绝：approval `rejected`/reason `approval_expired`、run `rejected`、审计 `approval_rejected`)；通过后生成 `jti`、签发 token（仅内存）、approval `approved`、run `awaiting_approval→executing`，Tool Gateway 调 fixture `POST /api/orders`，结果见下表。重复 approve（已 `approved`）→ HTTP 200 返回当前 run 摘要且 `replayed=true`，不重签 token、不调 fixture；已 `rejected` → `409 approval_already_decided`；已 `stale` → `409 approval_stale` |
+| `POST /api/approvals/{id}/reject` | manager | 可选 `{"reason": "..."}`；pending → approval `rejected`、`approver_id=manager`、run `rejected`、审计 `approval_rejected`，**不签发 token、不调 fixture**；返回 `run_id/task_state/rejected/run_status=failed/stop_reason=approval_rejected/approval_decision/reason/replayed`。重复 reject（已 `rejected`）→ HTTP 200 `replayed=true`，不重复审计；已 `approved` → `409 approval_already_decided` |
+| `GET /api/runs/{run_id}` | 任意 demo 用户 | 返回 `run`（含 `budget`/`draft`/`order` 摘要）、`steps`、`approval` 摘要（含 `jti`，无 token 明文）、`order` 摘要；不存在 `404 run_not_found` |
+| `GET /api/runs` | 任意 demo 用户 | 可选 `limit`（1–200，默认 50），返回 `{"items": [...], "count": N}` |
+| `GET /api/approvals/{id}` | 任意 demo 用户 | 返回 `{"approval": 摘要, "run": 摘要}`；不存在 `404 approval_not_found` |
+| `GET /api/audit/verify` | 任意 demo 用户 | 内部 `verify_audit_chain()` 结果：`{"valid": true, "count": N}` 或 `{"valid": false, "count": N, "broken_at": id, "reason": "..."}` |
+
+### approve 调 fixture 的结果处理
+
+| fixture 结果 | backend 行为 | HTTP / 错误 |
+|---|---|---|
+| `200` 创建订单 | 写 `order_submitted` 审计/step → 调只读 `GET /api/orders/{id}` 验证订单存在、`idempotency_key`/`payload_hash` 匹配、`status=awaiting_payment` → `executing→awaiting_payment`、`stop_reason=awaiting_payment`、记录订单摘要、审计 `order_verified`、step `verify_order` | 200 run 摘要（`task_state=awaiting_payment`, `run_status=paused`, `order`, `replayed=false`） |
+| `409 price_changed` / `409 quote_version_mismatch` | approval → `stale`（`reason=error_type`，保留 `jti` 记录）；`executing→awaiting_user_confirmation`（`quote_revalidation_failed=True`）；不创建订单；审计 `price_changed` / `quote_version_mismatch`；step `submit_order error` + `await_user_reconfirmation` | `409`，`error.error_type=price_changed|quote_version_mismatch`（含 `current_quote_version`/`current_expected_total`、`approval_decision=stale`），顶层 `run`：`awaiting_user_confirmation`/`paused`/`stop_reason=<error_type>` |
+| `403/409` token/幂等类（如 `invalid_approval_token`、`approval_token_expired`、`approval_token_used`、`idempotency_conflict`）及其他 4xx/5xx | 不创建订单；approval 保持 `approved`（人类决定仍记录）；`executing→failed`；审计 `run_failed`；step `submit_order error` | 透传 4xx 状态码（5xx 映射 502），`error_type` 同 fixture，顶层 `run` failed |
+| `504 submit_timeout_after_commit` | **绝不重提**；step `submit_order unknown` + 审计 `order_submit_unknown` → `executing→unknown→reconciling`（step `start_reconcile`）→ 只读 `GET /api/orders?idempotency_key=...`：查到且匹配 → `reconciling→awaiting_payment`，审计 `order_reconciled`，step `reconcile_order ok`，返回 200 run 摘要；`404 order_not_found` → `reconciling→failed`，审计 `run_failed`，step `not_found`，返回 `502 order_not_found_after_timeout`（`manual_intervention_required=true`，不自动重提）；查询时 fixture 不可达 → 保持 `reconciling`，step/审计 `reconcile_failed`，返回 `503 fixture_unavailable`（可重试只读对账，不重提） | 如上 |
+| 传输超时/连接断开 | 与 504 同样按 `unknown→reconciling` 只读对账（提交是否落库未知，按最保守语义）；查到 → `awaiting_payment`；未查到 → failed；对账不可达 → 保持 `reconciling` + `503 fixture_unavailable`。**任何路径只调用一次 `POST /api/orders`** | 如上 |
+| `200` 后验证 `GET /api/orders/{id}` 传输失败 | 不伪造成功：`executing→unknown`（`stop_reason=verification_pending`），step/审计 `order_verify_deferred` | `503 fixture_unavailable`，`task_state=unknown`；不重提 |
+| `200` 后验证 404/字段不匹配 | `executing→failed`，审计 `run_failed` | `502 order_verification_failed`，`task_state=failed` |
+
+幂等/重复：重复 approve/reject 已决定审批返回 200 当前状态（`replayed=true`），不会重复签发 token、不重复下单、不重复写审计；并发 approve 由 MySQL `SELECT ... FOR UPDATE` 锁 approval 行串行化（只有首个会提交并调用 fixture）。
+
+其他错误码：`validation_error`(422)、`rate_limited`(429，`retry_after_seconds`)、`http_error`(404/405 等)、`approval_state_corrupt`/`internal_error`(500)、`approval_token_missing`(500)。`demo_user_required`/`unknown_demo_user`(401)、`role_forbidden`(403)、`approval_not_found`/`run_not_found`(404)。
+
+## 状态机（`backend/agent/state_machine.py`）
+
+`TaskState`：`planning, awaiting_user_confirmation, awaiting_approval, executing, unknown, reconciling, awaiting_payment, completed, rejected, failed, paused_budget, cancelled`。`RunStatus`：`running, paused, completed, failed, cancelled`。
+
+| TaskState | RunStatus | 允许的下一步（ADR 0003 + 下方说明） |
+|---|---|---|
+| `planning` | `running` | `awaiting_user_confirmation` / `failed` / `paused_budget` |
+| `awaiting_user_confirmation` | `paused` | `awaiting_approval` / `cancelled` / `failed` |
+| `awaiting_approval` | `paused` | `executing`（仅 `approval_granted=True`） / `rejected` / `cancelled` |
+| `executing` | `running` | `unknown` / `awaiting_payment` / `completed`（仅 `external_confirmed=True`） / `failed` / `awaiting_user_confirmation`（仅 `quote_revalidation_failed=True`，见说明） |
+| `unknown` | `paused` | `reconciling`（**禁止**直接回 `executing`） |
+| `reconciling` | `running` | `awaiting_payment` / `completed`（仅 `external_confirmed=True`） / `failed` |
+| `awaiting_payment` | `paused` | `completed`（仅 `external_confirmed=True` 外部确认/验证） |
+| `completed` / `failed` / `cancelled` | `completed` / `failed` / `cancelled` | 终态，无迁移 |
+| `rejected` | `failed` | `planning`（ADR 例外，手工显式发起；脚本化流程不自动替代） / `cancelled` |
+| `paused_budget` | `paused` | `planning` / `awaiting_approval` / `reconciling` |
+
+- 非法迁移抛结构化 `InvalidStateTransition`（`error_type=invalid_state_transition`, `code`, `from_state`, `to_state`, `message`），路由层兜底为 HTTP 500 结构化错误。
+- **与 ADR 0003 表格的偏差说明**：ADR 0003 的 `executing` 允许下一步未列出 `awaiting_user_confirmation`，但 `docs/design/security-contract.md` §3/§8 要求审批后价格/报价变化时“回到 `awaiting_user_confirmation`/待审批”，任务卡 §3.5 也指定 `awaiting_user_confirmation`。因此允许 `executing → awaiting_user_confirmation` 且额外要求 `quote_revalidation_failed=True`（仅 `price_changed`/`quote_version_mismatch` 路径使用）；其余 ADR 硬不变量（`unknown` 不可直接回 `executing`、`rejected` 不可到 `awaiting_payment`/`completed`、`awaiting_approval→executing` 仅审批通过、`awaiting_payment→completed` 仅外部确认、终态不可迁移）全部保留并测试。
+- 脚本化 Agent 的所有状态变化都经 `validate_transition`；拒绝/涨价/超时路径不直接写字段绕过。
+
+## 审批 token（与 fixture 完全兼容）
+
+- 格式：`base64url(canonical_json(claims)) + "." + base64url(hmac_sha256(secret, payload_b64))`，两段无 padding；签名输入是 payload 段 ASCII 字符串（不是原始 JSON）；`secret = APPROVAL_SIGNING_SECRET = fixture FIXTURE_APPROVAL_SECRET`。
+- claims：`jti`（`jti_<uuid>` 一次性）、`run_id`、`action="submit_order"`、`payload_hash`、`quote_version`、`amount`（两位小数字符串如 `"3499.00"`）、`approver_id`（来自会话）、`exp`（unix 秒）与 `expires_at`（与 `exp` 同值，兼容安全契约措辞）。
+- 审批通过时生成 `jti`/token 并写入 `approvals.jti`/`decision=approved`/`decided_at`/`approver_id`；**token 原文不落库、不写审计、不返回、不写日志**。fixture 服务端复核签名/绑定/一次性（`fixture_used_tokens`）。
+- 与 fixture `fixture.security.verify_token` 的兼容性由单元测试（直接契约验证）和真实 fixture 端到端集成测试（`FIXTURE_DEV_MODE=false`）共同覆盖。
+
+## 审计 hash chain（`backend/app/audit.py`）
+
+- 表 `audit_events`：`id, run_id, event_type, actor, payload_hash, details_json, prev_hash, hash, created_at`；`audit_lock(id=1)` 为 MySQL 串行锁行（迁移插入）。
+- `hash = sha256(prev_hash + canonical_json(payload))`，`payload = {created_at, run_id, event_type, actor, payload_hash, details}`（不含自增 id）；首行 `prev_hash="0"*64`（`GENESIS_HASH`）。
+- MySQL 写入在事务内 `SELECT ... FOR UPDATE` 锁 `audit_lock(id=1)` 并对最后一条审计做锁定读（current read，避免 REPEATABLE READ 旧快照）；SQLite 单测走进程内写锁。与状态变更/审批同事务提交，并发审计链不断裂。
+- 事件：`run_created`、`draft_created`、`approval_requested`、`approval_approved`、`approval_rejected`、`order_submitted`、`order_verified`、`order_reconciled`、`price_changed`、`quote_version_mismatch`、`order_submit_unknown`、`reconcile_failed`、`order_verify_deferred`、`run_failed`。fixture 审计仍为订单事实权威源；两边通过 `run_id`/`approval_id`/`idempotency_key`/`order_id`/`quote_version` 关联。
+- 不记录 token 原文/密钥/完整 PII：`shipping`/`invoice` 使用 `backend/agent/redaction.py`（姓名/电话打码、地址/税号 `sha256:` 截断哈希，输出与 fixture 一致）；`append_audit` 拒绝 details 中出现 `approval_token`/`secret`/`password`/`authorization` 等键名（预算的 `max_tokens_per_run` 白名单除外）。`runs.result_json` 仅存脱敏草稿/订单摘要，不存原始 shipping/invoice。
+- `verify_audit_chain(session)` / `GET /api/audit/verify` 校验 `prev_hash` 与重算 `hash`；篡改字段/删除中间行可检测（截断尾部不在威胁模型内；不防 DB root）。
+
+## 数据库与迁移
+
+表（Alembic 初始迁移 `backend/migrations/versions/0001_initial_schema.py`，MySQL 8.4 InnoDB utf8mb4）：
+- `runs`：`run_id` PK、`task`、`task_state`、`run_status`、`stop_reason`、`policy_version`、`seed_version`、`budget_json`、`result_json`、`created_at`、`updated_at`；
+- `steps`：`step_id` PK、`run_id`、`step_no`、`node`、`action`、`status`、`payload_json`、`duration_ms`、`created_at`；`UNIQUE(run_id, step_no)`；
+- `approvals`：`approval_id` PK、`run_id`、`action`、`payload_hash`、`quote_version`、`amount_cents`、`approver_id`、`decision`（`pending`/`approved`/`rejected`/`stale`）、`jti`、`reason`、`expires_at`（unix 秒 `BIGINT`，用于过期判断与 token `exp` 对齐）、`decided_at`、`created_at`；无 token 列；
+- `audit_events`、`audit_lock`（`id=1` 行由迁移插入）。
+- 时间字段统一 ISO-8601 UTC 字符串（`String(40)`）；金额列用 cents 整数，API/token 用两位小数字符串。
+
+## 测试
+
+```bash
+# 静态检查 + 单元（无 MySQL/Redis 必需）
+uv run ruff check backend/ fixture/ tests/
+uv run mypy backend/ fixture/ tests/
+uv run pytest -m "not mysql" -q
+
+# MySQL 8.4 集成（+ 真实 Redis；会 drop/create 测试表，勿指向开发库）
+TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" \
+TEST_REDIS_URL="redis://127.0.0.1:6379/0" \
+uv run pytest -m mysql -q
+
+# secret scan
+uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
+```
+
+- `tests/backend/test_api_unit.py` 用 SQLite + `FakeFixtureClient`（测试侧用 `fixture.security.verify_token` 校验 backend token）+ `InMemoryRateLimiter` 覆盖 happy/reject/price_changed/timeout reconcile/timeout not found/transport unreachable/duplicate approve/expired/roles/rate limit/healthz/无 PII 与 token 落库。
+- `tests/backend/test_mysql_integration.py`（`@pytest.mark.mysql`）用真实 MySQL 8.4（`TEST_DATABASE_URL`，独立测试库）+ 真实 fixture 应用（默认隔离临时 SQLite；可设 `TEST_FIXTURE_DATABASE_URL` 用独立 MySQL schema，避免与 backend 共用 schema）+ 真实 Redis（`TEST_REDIS_URL` 可选；未设置时用 in-memory limiter）。覆盖 Alembic 迁移/表结构、happy/reject/price_changed chaos/submit_timeout_after_commit 对账/重复与并发 approve/角色错误/过期/审计链/PII/token 扫描、真实 Redis 限流与 `/healthz`。fixture 测试仍使用 `TEST_DATABASE_URL` 的 `fixture_*` 表（与 backend 表按顺序运行、互不 drop）；backend e2e 的 fixture 实例运行在隔离 DB/文件，不共享 backend schema。
+
+## 限制与后续
+
+- Demo 会话是固定 `X-Demo-User`（`employee`/`manager`/`finance`），不是真实认证/RBAC；生产需替换。
+- M1b1 无真实 LLM/多步 loop/PolicyEngine/RAG/Playwright/MCP/n8n/React/eval 5 条场景（M1b2/M2/M3+）。
+- 涨价后仅停在 `awaiting_user_confirmation`（approval `stale`）；M1b1 未提供“同 run 重新确认并发起新审批”的端点，需要新建 run；`rejected → planning` 替代方案也不自动执行。
+- 传输超时/504 对账：查到订单 → `awaiting_payment`；查不到 → `failed` + 人工接管（不自动重提）；对账时 fixture 仍不可达 → 保持 `reconciling` 并返回 503（M1b1 无后台重试/人工对账端点，需后续 M2/M3 恢复流程补全）。
+- `GET /api/approvals/{id}` 在重复 approve 并发时可能返回 `executing` 中间态（首请求仍在执行）；最终以 `GET /api/runs/{id}` / fixture 订单审计为准。
+- Redis 限流 fail-open（Redis 不可用不阻塞业务，但 `/healthz` 报 degraded）；限流不是安全边界，幂等/审批/条件提交由 MySQL + fixture 强制。
+- 管理接口鉴权加固、fixture audit 鉴权等按任务卡留待 M1b2/后续。
