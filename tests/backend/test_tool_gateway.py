@@ -16,7 +16,7 @@ from backend.agent.tool_gateway import (
 from backend.app.fixture_client import FixtureErrorResponse, FixtureUnavailableError
 from fixture.security import verify_token
 
-SECRET = "gateway-test-secret-0001"
+SECRET = "gateway-test-secret-0001"  # pragma: allowlist secret
 
 
 def _draft(**overrides: Any) -> dict[str, Any]:
