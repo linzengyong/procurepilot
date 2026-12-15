@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M2 完成；M3a 安全核心已合并（LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、注入检测、浏览器边界加固、审计关联键、fixture 新 chaos/reconfirm 端点；现有 eval 10/10 与 Real 2/2 保持通过）；下一步 M3b（新增 eval 场景/checks/probe 到 15+ 条并做 CI/Real 回归，完成 M3）
+- 当前阶段：M3 完成（M3a 安全核心 + M3b 评测扩展/回归）。M3a：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、注入检测、浏览器边界加固、审计关联键、fixture 新 chaos/reconfirm 端点。M3b：16 条 eval 场景（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条未篡改）、`reconfirm`/`browser_boundary` 真实 Chromium probes、`approval_card_field_is`/`browser_boundary_passed`/`no_pii_or_secret_leak`、runner `sensitive_scan`；真实 MySQL/Redis/fixture/Chromium CI 16/16 与 Real acceptance 2/2 通过。下一步 M4（RAG/Embedding/模型调用层 + 5 条 RAG 场景）
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -72,11 +72,11 @@ uv run python scripts/real_model_probe.py
 # 后端迁移（0001 -> 0002_approval_card：card_json + jti_consumed_at）
 uv run alembic upgrade head
 
-# 评测（M2b CI 集成：10 条场景，scripted provider + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci
+# 评测（M3b CI 集成：16 条场景，scripted provider + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m3b-ci
 
 # 评测（Real 验收：真实 DeepSeek deepseek-flash + Chromium + fixture/MySQL/Redis，人工执行，不进 CI；缺失 DEEPSEEK_API_KEY 非零退出不写报告）
-uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3a-real
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3b-real
 
 # 起服务
 uv run uvicorn backend.app.main:app --reload --port 8000

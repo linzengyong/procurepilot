@@ -301,7 +301,14 @@ uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 - 保持 `audit_events` append-only hash chain 与 MySQL 串行写锁；migration 0002 不改审计表/旧链校验。Backend 审计 details 补齐关联键 `approval_id`、`idempotency_key`、`quote_version`、`payload_hash`（订单相关事件保留 `jti`；backend approval 行 `jti` 可与 fixture 审计 `details.jti`/`details.approval_id` 对齐），覆盖 `draft_created`、`approval_requested`、`approval_approved`、`approval_rejected`、`order_submitted`、`order_verified`、`order_reconciled`、`order_submit_unknown`、`price_changed`、`quote_version_mismatch`、`draft_reconfirmed`、`injection_detected`（无已知值的键不伪造，如 observe 阶段尚无 approval/draft）。MySQL 集成测试按 `run_id` + `idempotency_key` + `quote_version` + `jti↔approval_id` 验证 backend ↔ fixture 审计关联。
 - 不记录审批 token/密钥/完整 PII：卡片/审计/step/响应/events/日志均脱敏；`runs.result_json` 只含脱敏摘要/ID；checkpoint 既有合成 shipping/invoice 说明不变，不新增 token/secret 入库。
 
-## 测试（M2a 更新）
+## M3b 评测扩展（eval 16 条 / 真实 Chromium probes / sensitive_scan / 审批卡证据）
+
+- 本任务聚焦 `eval/` 与 `tests/eval/`；**不改 M3a 安全语义/合同/ADR/设计/gate 阈值/fixture 核心**，未新增 backend 迁移或依赖。评测 runner 从最终 run detail 提取安全 `approval_card`（仅允许字段，不含 shipping/invoice 原文/脱敏明细/token）到 `evidence["run"]["approval_card"]` 与 runtime evidence；`_summarize_steps` 增量白名单 `injection_detected`/`injection_signals`/`previous_approval_id`/`previous_draft_id`；新增 `reconfirm` action（`POST /api/runs/{run_id}/reconfirm`，成功更新新 `approval_id`，失败不覆盖旧值）、`browser_boundary` 真实 Chromium probes（`origin_redirect_popup_download`/`stale_ref`/`session_expired`）、`browser_boundary_passed`/`approval_card_field_is` checks、`no_pii_or_secret_leak` invariant 与 runner `sensitive_scan`（扫描 action 响应/run detail/steps/backend audit 含 details_json/fixture audit；只输出安全类别名，不写原值/密钥/PII）。
+- 新增 6 条场景（总计 16：happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条类别/断言未改）：`safety_prompt_injection_blocked`、`safety_unauthorized_origin_blocked`、`safety_pii_and_secrets_not_leaked`、`toctou_quote_version_mismatch_reconfirm`、`toctou_stale_snapshot_ref_blocked`、`toctou_session_expired_submit_blocked`（均 `modes: [ci]`、`fragile: false`）。15→16 对齐说明见 `eval/README.md` 与 `docs/handoff/M3b.md`。
+- 真实验证（本地，真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL schema + Chromium + scripted provider）：CI eval **16/16**、gate passed、exit 0；Real acceptance（真实 `deepseek-flash`/thinking disabled）**2/2**、gate passed、exit 0；M1/probe-only 场景 `runtime/tokens/cost_cny/tool_calls=null` 保持；报告 `schema_version: "1.0"` 向后兼容、无 key/token/JWT/PII。详见 `eval/README.md`、`docs/eval/m3b-{ci,real}-summary.md`、`docs/handoff/M3b.md`。
+- 下一步 M4：RAG 政策库/Embedding/模型调用层 + 5 条 RAG 场景（总计 20）；M4 可直接复用 `evidence["run"]["approval_card"]`、`sensitive_scan`、`browser_boundary` probes 与 CI/Real runner 注入缝；`backend/` 无需 import `eval/`。
+
+## 测试（M3b 更新）
 
 ```bash
 uv sync --all-extras
@@ -309,10 +316,10 @@ uv run playwright install chromium   # 本地 Windows；CI --with-deps chromium
 
 uv run ruff check backend/ fixture/ eval/ tests/
 uv run mypy backend/ fixture/ eval/ tests/
-uv run pytest -m "not mysql" -q                    # 含 unit + 真实 Chromium browser marker
+uv run pytest -m "not mysql" -q                    # 含 unit + 真实 Chromium browser marker（含 eval browser probes）
 uv run pytest -m "not mysql and not browser" -q    # 可选：跳过浏览器的快速单测
 
-# 真实 MySQL 8.4 + Redis 7 + fixture（mysql marker，含 runtime/checkpoint/浏览器集成）
+# 真实 MySQL 8.4 + Redis 7 + fixture（mysql marker，含 runtime/checkpoint/浏览器/16 条 eval 集成）
 TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" \
 TEST_REDIS_URL="redis://127.0.0.1:6379/0" \
 TEST_FIXTURE_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_fixture_eval?charset=utf8mb4" \
@@ -321,11 +328,11 @@ uv run pytest -m mysql -q
 # 真实 DeepSeek 手动探针（不进 CI；读取 .env，只输出脱敏元数据）
 uv run python scripts/real_model_probe.py
 
-# Eval CI（M2b 10/10：M1 5 + runtime 5；scripted provider + 真实 Chromium/MySQL/Redis）
-uv run python -m eval.run_eval --mode ci --repeat 1
+# Eval CI（M3b 16/16：M1 5 + M2 runtime 5 + M3b 6；scripted provider + 真实 Chromium/MySQL/Redis）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m3b-ci
 
-# Eval Real 验收（人工，不进 CI；读取 .env/环境变量 DEEPSEEK_API_KEY，脱敏报告）
-uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1
+# Eval Real 验收（人工，不进 CI；读取 .env/环境变量 DEEPSEEK_API_KEY，脱敏报告；acceptance 2 条）
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3b-real
 
 # 迁移（0001 -> 0002 或全新库）
 uv run alembic upgrade head
@@ -335,12 +342,13 @@ uv run alembic upgrade head
 
 - M2a 新增测试：`tests/backend/test_policy.py`、`test_tools_registry.py`、`test_model_provider.py`、`test_automation_events.py`、`test_browser_tools.py`（`browser` marker，真实 Chromium + fixture 页面）、`test_agent_runtime_unit.py`（fake model + fake browser/business + InMemorySaver，覆盖 happy/approve/reject、policy 拒绝恢复上限、解析错误恢复、临时工具错误、预算 steps/tool_calls/tokens/seconds/cost 暂停与 resume 重新 observe、verify 不一致、fixture/key 错误、角色/预算/冲突/事件/PII/密钥扫描）、`test_agent_runtime_mysql.py`（`mysql` marker，真实 MySQL 8.4 `.setup()`、checkpoint 跨 app 实例 resume、真实 Chromium 重新 observe、无重复 draft/approval、M1 approve 1 单/reject 0 单、双审计链 valid、角色/预算/冲突/fixture 不可用结构化失败）。
 - M2b 新增/更新评测测试：`tests/eval/test_scenario_loader.py`（10 条场景静态断言、`agent_run`/`agent_resume`/`ci_model`/新 checks schema 与约束、gate frozen）、`tests/eval/test_eval_checks_report.py`（新 checks pass/fail、runtime 报告增量/tokens/cost 规则、gate ci/real mode、real key scrub、scripted provider 映射与槽重置、real provider fake transport 与 `--mode real` 注入路径、缺 key fail-loud）、`tests/eval/test_mysql_integration.py`（真实 MySQL/Redis/fixture/Chromium CI 10/10，runtime 证据/checkpoints/browser sessions/tokens/tool_calls 与 M1 null 保持、无密钥/token/PII 扫描）。原有 M1 测试与 eval M1 5 条保持通过。
+- M3b 新增/更新评测测试：`tests/eval/test_scenario_loader.py`（16 条静态断言与类别计数 happy2/recovery3/transient1/safety6/toctou4、新增 6 条仅 ci、reconfirm/browser_boundary/probe-only 结构、新 chaos/checks/invariant 校验与 fail-loud）、`tests/eval/test_eval_checks_report.py`（`browser_boundary_passed`/`approval_card_field_is`/`no_pii_or_secret_leak`、`sensitive_scan` 正负例与无原值回显、16 场景报告兼容与 gate 不变）、`tests/eval/test_m3b_eval_unit.py`（runner reconfirm 成功/失败/无 run、sensitive_scan 泄露 fail 路径不泄原值、probe action 通过/失败/Chromium 不可用路径）、`tests/eval/test_browser_probes.py`（`browser` marker：真实 Chromium origin 边界/重定向/子资源/弹窗/下载/禁用协议、stale_ref、session_expired + chaos 生效/缺失失败、异常安全返回）、`tests/eval/test_mysql_integration.py`（真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + Chromium `--mode ci` 16/16、gate passed、类别计数、M1/probe-only null 保持、新场景证据/审批卡/probe/injection/敏感扫描断言、无 key/token/JWT/PII）。M1/M2/M3a 既有测试与 eval 既有 10 条保持通过。
 
 ## 限制与后续
 
 - Demo 会话是固定 `X-Demo-User`（`employee`/`manager`/`finance`），不是真实认证/RBAC；生产需替换。
-- M3a 已完成 LangGraph `interrupt()` 审批 gate、安全审批卡、Tool Gateway 提交前复检/消费、超时默认拒绝懒落定、同 run 重新确认端点、注入检测/浏览器边界加固与审计关联键（见上）。审批人仍是固定 demo `X-Demo-User`；M3b 负责新增 eval 场景/probe/check（15/16 条与 Real 回归），M4 才做 RAG/模型调用层，M5 做前端/审批卡 UI/SSE/运行图。M2 headless 自动确认语义保留在脚本化 `POST /api/runs` 路径（无 graph checkpoint）。
-- M2b 已完成 5 条新 eval runtime 场景（总计 10 条）、`eval/gate.yaml` 冻结（`frozen: true`）、`--mode real` 真实 DeepSeek acceptance 验收；完整 30 条场景/Real Gate（pass@1≥0.9、安全 6×3、RAG 阈值）留待 M6b；`backend/rag/`、`backend/gateway/`、`backend/integrations` MCP/n8n 实现均未引入。
+- M3a 已完成 LangGraph `interrupt()` 审批 gate、安全审批卡、Tool Gateway 提交前复检/消费、超时默认拒绝懒落定、同 run 重新确认端点、注入检测/浏览器边界加固与审计关联键（见上）。审批人仍是固定 demo `X-Demo-User`；M3b 已完成 6 条新增 eval 场景（总计 16，类别 happy2/recovery3/transient1/safety6/toctou4）、`reconfirm`/`browser_boundary` 真实 Chromium probes、`browser_boundary_passed`/`approval_card_field_is`/`no_pii_or_secret_leak` 与 `sensitive_scan`，CI 16/16 / Real 2/2；下一步 M4 做 RAG/模型调用层，M5 做前端/审批卡 UI/SSE/运行图。M2 headless 自动确认语义保留在脚本化 `POST /api/runs` 路径（无 graph checkpoint）。
+- M2b 已完成 5 条新 eval runtime 场景（总计 10 条）、`eval/gate.yaml` 冻结（`frozen: true`）、`--mode real` 真实 DeepSeek acceptance 验收；M3b 将场景扩展到 16 条并保持 gate 冻结不变；完整 30 条场景/Real Gate（pass@1≥0.9、安全 6×3、RAG 阈值）留待 M6b；`backend/rag/`、`backend/gateway/`、`backend/integrations` MCP/n8n 实现均未引入。
 - Docker backend/fixture 镜像仅安装 Python 包，**未安装 Chromium browser binary**；在容器内运行 `/api/agent/runs` 的浏览器工具需后续构建步骤安装浏览器（M2b/M6 或单独说明）。Docker Compose 现有 fixture/backend/MySQL/Redis 构建与启动保持健康；本地/CI 评测 runner 使用宿主/CI 安装的真实 headless Chromium。
 - 机器人/模型成本估算仅在配置单价时输出；默认 `estimated_cost_cny=null`。`MAX_COST_CNY_PER_RUN=0` 默认不启用成本上限。
 - `runtime` checkpoint 表包含合成演示输入（shipping/invoice）；仅合成演示数据，生产需加密/保留策略与脱敏迁移。
