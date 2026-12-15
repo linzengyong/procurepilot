@@ -38,3 +38,28 @@ class RejectRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
 
     reason: str | None = Field(default=None, max_length=500)
+
+
+class AgentBudgetOverride(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    max_steps: int | None = Field(default=None, ge=1)
+    max_tokens: int | None = Field(default=None, ge=1)
+    max_tool_calls: int | None = Field(default=None, ge=1)
+    max_seconds: float | None = Field(default=None, gt=0)
+    max_cost_cny: float | None = Field(default=None, gt=0)
+
+
+class AgentRunRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    task: str = Field(min_length=1, max_length=2000)
+    shipping: ShippingInput = Field(default_factory=ShippingInput)
+    invoice: InvoiceInput = Field(default_factory=InvoiceInput)
+    budget: AgentBudgetOverride | None = None
+
+
+class AgentResumeRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    budget: AgentBudgetOverride | None = None
