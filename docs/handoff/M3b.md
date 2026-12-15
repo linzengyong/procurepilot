@@ -48,6 +48,21 @@
 - Runner 证据：`evidence.run.approval_card`（仅安全字段）、`evidence.sensitive_scan`、`evidence.browser_boundaries`、runtime steps 安全 payload 白名单；`run_ci_evaluation` CI 注入 `Settings(_env_file=None, deepseek_api_key="")` + scripted provider / Real `Settings` 隔离不变；新增 backend RAG 模块不得被 `eval` 反向依赖违反分层（`backend` 不 import `eval`/`fixture`）。
 - 安全边界：M3a 审批卡/interrupt/Gateway/reconfirm/注入/浏览器/审计关联键契约不变；M4 新增 RAG/Embedding/模型调用层需保持 `.env` key 不进入报告/日志/证据、PII/token 脱敏与冻结 gate。
 
+## 主 Agent 复核（2026-12-15）
+
+- Review：检查 `eval/schema.py`（reconfirm/browser_boundary/probe-only 结构、approval_card_field_is/browser_boundary_passed/no_pii_or_secret_leak）、`eval/checks.py`、`eval/runner.py`（reconfirm 更新新 approval_id、probe action、approval_card 安全白名单、sensitive_scan 证据/报告）、`eval/sensitive_scan.py`（仅输出类别名，不泄露原值）、`eval/browser_probes.py`（本地 127.0.0.1 允许源/decoy、逐跳重定向/子资源/popup/download/协议、stale_ref、session_expired；session/server 必关闭）、6 条新场景 YAML、MySQL 集成断言；既有 10 条场景未修改类别/断言，未改合同/ADR/设计/gate 阈值；未发现阻塞问题。
+- 主 Agent 独立验证（HEAD `8e248df`）：
+  - `ruff check backend/ fixture/ eval/ tests/`：通过
+  - `mypy backend/ fixture/ eval/ tests/`：通过（102 files）
+  - `pytest -m "not mysql" -q`：**276 passed, 24 deselected**（含真实 Chromium probes）
+  - 真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + Chromium：`pytest -m mysql -q` → **24 passed, 276 deselected**
+  - CI eval：`--mode ci --repeat 1 --report-dir data/eval-reports/m3b-main-ci` → **16/16 passed、gate passed、exit 0**；`scope=full`、`frozen=true`；类别 happy 2/2、recovery 3/3、transient 1/1、safety 6/6、toctou 4/4；16/16 场景 `sensitive_scan.passed=true`；M1/探针场景 runtime/tokens/tool_calls=null，runtime 场景采集 tokens/tools/checkpoints/browser sessions；报告无真实 key/Bearer/Authorization/eyJ/sk-/approval_token
+  - Real 验收：`--mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3b-main-real` → **2/2 passed、gate passed、exit 0**；真实 `deepseek-flash`/thinking disabled；happy 3358 tokens/6 tools/9 checkpoints/1 session，resume 6720 tokens/10 tools/14 checkpoints/2 sessions；均 `awaiting_payment`/1 单/审批卡存在；报告 `key_hit=False`、无 `Bearer`/`Authorization`/`eyJ`/`sk-`/`approval_token`，`sensitive_scan.passed=true`
+  - secret scan exit 0；`docker compose config --quiet` exit 0；验证后 compose 已 down（保留 volume），n8n 未动
+- 说明：场景数 16（合同 M3 写 15）是满足 safety 6 + toctou 4 且不篡改既有 10 条的最小诚实超集；M6 加 14 条（happy+3、transient+4、recovery+2、rag+5）恰好达 30 条合同分布；已在 `eval/README.md`、`docs/eval/m3b-ci-summary.md`、本 handoff 说明。
+- 未运行：GitHub Actions 远程流水线（仓库未推送）；完整 30 条/RAG Real Gate（M6b）；Docker 容器内 runtime Chromium（限制未变）；Real 仅 acceptance 2 条。
+- 结论：M3b 可合并；M3 完成；下一步 M4。
+
 ## 重点 review 文件
 
 - Eval 核心：`eval/schema.py`、`eval/checks.py`、`eval/runner.py`、`eval/report.py`、`eval/browser_probes.py`、`eval/sensitive_scan.py`
