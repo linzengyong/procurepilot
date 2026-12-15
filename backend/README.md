@@ -101,7 +101,7 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 | `GET /api/approvals/{id}` | 任意 demo 用户 | 返回 `{"approval": 摘要, "run": 摘要}`；不存在 `404 approval_not_found` |
 | `GET /api/audit/verify` | 任意 demo 用户 | 内部 `verify_audit_chain()` 结果：`{"valid": true, "count": N}` 或 `{"valid": false, "count": N, "broken_at": id, "reason": "..."}` |
 | `POST /api/agent/runs` | employee | M2a runtime：请求 `{task, shipping?, invoice?, budget?}`；`budget` 可覆盖 `max_steps/max_tokens/max_tool_calls/max_seconds/max_cost_cny` 且只能**下调**（超服务端上限 `422 budget_exceeds_limit`）。同步执行图至 `awaiting_approval` / `paused_budget` / `failed`（图执行结果统一 HTTP 200，失败为 `task_state=failed` + 结构化 `error`，不包装 completed）。响应含 `run_id/task_state/run_status/stop_reason/policy_version/approval_id/recommendation/draft/usage/window_usage/budget/steps/error/policy_decision/resume_count`；无审批 token 明文。run 可用 `GET /api/runs/{id}` 查询 |
-| `POST /api/agent/runs/{run_id}/resume` | employee | M2a 恢复：仅 `paused_budget` 可恢复（其他状态 `409 run_state_conflict`；无 checkpoint `409 checkpoint_not_found`）；可选 `{budget?}` 新预算窗口（默认服务端上限，只能 ≤ 上限）。从 MySQL 官方 checkpointer 加载 `thread_id=run_id` 最新 checkpoint，`paused_budget → planning`，**先创建新 BrowserContext 重新 observe** 再继续；累计 `usage` 保留，`window_usage` 重置；已创建 draft/approval 时幂等复用不重复创建；写 `run_resumed` 审计/resume step |
+| `POST /api/agent/runs/{run_id}/resume` | employee | M2a 恢复：仅 `paused_budget` 可恢复；另有崩溃安全重试：仅当 `task_state=planning` 且 `result_json.resume_pending=true`、checkpoint 存在且尚无 draft/approval（`draft_created!=true`、无 Approval 行）时允许重新进入（否则 `409 run_state_conflict`/`checkpoint_not_found` 结构化错误）。可选 `{budget?}` 新预算窗口（默认服务端上限，只能 ≤ 上限）。从 MySQL 官方 checkpointer 加载 `thread_id=run_id` 最新 checkpoint，`paused_budget → planning`（重试路径保持 planning 不重复状态迁移），**先创建新 BrowserContext 重新 observe** 再继续；累计 `usage` 保留，`window_usage` 重置；行锁内持久化 `resume_pending=true` 后才调用图，正常完成清理该标记；重试更新预算/窗口/step/audit（`resume_retry=true`）后再次执行，不重复创建 draft/approval；写 `run_resumed` 审计/resume step |
 
 ### approve 调 fixture 的结果处理
 
@@ -232,6 +232,7 @@ uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 - SQLite 单测使用 `InMemorySaver`（仅纯单元测试），不用于 MySQL 集成/生产路径；跨 app 实例 resume 通过 MySQL checkpoint 验证。
 - Checkpoint state 包含恢复所需的预算累计、提案、观测/来源摘要、拒绝原因、draft/approval 幂等标志与运行输入 `shipping/invoice`。**PII 说明**：MVP/demo/fixture 数据均为合成演示数据；checkpoint 表可能包含合成收货/发票输入，未写入 steps/audit/日志/事件/报告；生产使用必须加密/最小化并制定保留策略。Checkpoint 不写审批 token/API key。
 - 幂等：`act` 在调用 `create_draft` 前检查已有 Approval/草稿标志；resume 时复用已有草稿/审批，不重复创建 fixture draft 或 approvals 行。
+- 崩溃安全 resume：进入 resume 行锁事务写 `result_json["resume_pending"]=true`（与 `paused_budget → planning` 同事务 commit），之后才调用 `invoke_resume`；正常完成由 `finalize_awaiting_approval`/`finalize_failed`/`mark_paused_budget`（及成功返回后的兜底清理）移除该标记。若进程在 DB 切换后、图执行前/期间遇到 `BaseException`（`SystemExit`/`KeyboardInterrupt`/kill）崩溃，DB 保留 `planning + resume_pending + 无 draft/approval` 与旧 checkpoint；再次 resume 命中 pending 重试路径：不重复状态迁移，更新预算/窗口/step/audit 后重新 `invoke_resume`（重新 observe、不重复 draft/approval）；`planning` 无 pending 标记仍 409；pending 但已有 draft/approval 返回 `409 run_state_conflict`（`reason=resume_pending_side_effects`）拒绝重复创建。
 
 ### 确定性 PolicyEngine v1
 
@@ -255,7 +256,7 @@ uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 ### AutomationEventSink（ADR 0004）
 
 - `backend/integrations/events.py`：`AutomationEvent`（`event_id/type/occurred_at/run_id/payload`，type 仅允许 `run.started/run.completed/run.failed/approval.required/approval.resolved/eval.completed`，payload schema 拒绝密钥/token/PII 键） + `NullEventSink`（默认 `AUTOMATION_EVENT_SINK=null`） + `JsonlEventSink`（追加写、自动建目录、失败只 warning 不影响业务）。
-- Runtime 发 `run.started`、`approval.required`（finish awaiting_approval）、`run.failed`；现有 approve/reject 成功路径发 `approval.resolved`；事件 payload 只含 ID/摘要/usage 计数，不含 token/密钥/完整 PII。`eval/report.json` 稳定 schema 未改动。
+- Runtime 发 `run.started`、`approval.required`（finish awaiting_approval）、`run.failed`；现有 approve/reject 成功路径发 `approval.resolved`；当 `service.approve` 成功且结果 `task_state ∈ {awaiting_payment, completed}` 时，在 `approval.resolved` 之后发 `run.completed`（payload 仅 `approval_id/task_state/stop_reason/order_id?/replayed`，无 token/PII/密钥）；reject/失败/异常路径不发 `run.completed`。正常审批成功事件顺序：`run.started → approval.required → approval.resolved → run.completed`。事件 payload 只含 ID/摘要/usage 计数，不含 token/密钥/完整 PII。`eval/report.json` 稳定 schema 未改动。
 
 ## 测试（M2a 更新）
 

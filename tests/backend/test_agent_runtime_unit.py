@@ -4,9 +4,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from backend.agent.canonical import canonical_json
+from backend.app.demo_auth import DemoUser
 from backend.app.factory import create_app
 from backend.app.fixture_client import FixtureUnavailableError
 from backend.app.models import Approval, AuditEvent, Base, Run
@@ -242,20 +245,39 @@ def test_runtime_happy_path_awaiting_approval_then_m1_approve_and_reject(
         assert client.get("/api/audit/verify", headers=FINANCE_HEADERS).json()["valid"] is True
         assert _audit_types(app, run_id)[-1] == "order_verified"
 
-        # Events: run.started, approval.required, approval.resolved; no secrets/PII.
+        # Events: run.started, approval.required, approval.resolved, run.completed; no secrets/PII.
         events = [json.loads(line) for line in event_log.read_text(encoding="utf-8").splitlines()]
         event_types = [event["type"] for event in events]
-        assert event_types == ["run.started", "approval.required", "approval.resolved"]
-        assert events[-1]["payload"]["approval_id"] == approval_id
+        assert event_types == [
+            "run.started",
+            "approval.required",
+            "approval.resolved",
+            "run.completed",
+        ]
+        assert events[2]["payload"]["approval_id"] == approval_id
+        completed_event = events[3]
+        assert completed_event["run_id"] == run_id
+        assert completed_event["payload"] == {
+            "approval_id": approval_id,
+            "task_state": "awaiting_payment",
+            "stop_reason": "awaiting_payment",
+            "order_id": approved["order"]["order_id"],
+            "replayed": False,
+        }
         event_text = event_log.read_text(encoding="utf-8")
         for raw_pii in (TEST_SHIPPING["phone"], TEST_SHIPPING["address"], TEST_INVOICE["title"]):
             assert raw_pii not in event_text
         assert "approval_token" not in event_text
         assert TEST_APPROVAL_KEY not in event_text
 
-        # Reject path on a second runtime run -> 0 orders, audit chain valid.
+        # Reject path on a second runtime run -> 0 orders, no run.completed, audit chain valid.
+        reject_event_log = tmp_path / "reject-automation" / "events.jsonl"
         reject_provider = ScriptedModelProvider([proposal_response(DEFAULT_PROPOSAL)])
-        with runtime_backend(tmp_path / "reject", model_provider=reject_provider) as (
+        with runtime_backend(
+            tmp_path / "reject",
+            model_provider=reject_provider,
+            event_sink=JsonlEventSink(reject_event_log),
+        ) as (
             reject_client,
             reject_app,
             reject_fixture,
@@ -281,6 +303,16 @@ def test_runtime_happy_path_awaiting_approval_then_m1_approve_and_reject(
                 reject_client.get("/api/audit/verify", headers=FINANCE_HEADERS).json()["valid"]
                 is True
             )
+            reject_events = [
+                json.loads(line)
+                for line in reject_event_log.read_text(encoding="utf-8").splitlines()
+            ]
+            assert [event["type"] for event in reject_events] == [
+                "run.started",
+                "approval.required",
+                "approval.resolved",
+            ]
+            assert "run.completed" not in [event["type"] for event in reject_events]
 
 
 def test_runtime_policy_rejection_recovers_then_fails_without_draft(
@@ -472,6 +504,11 @@ def test_runtime_budget_steps_pause_checkpoint_then_resume_new_observe(
         assert resumed["usage"]["steps"] == 8
         assert resumed["window_usage"]["steps"] == 6
         assert resumed["usage"]["total_tokens"] == 320
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            assert run is not None
+            result_after_resume = json.loads(run.result_json)
+            assert "resume_pending" not in result_after_resume
         assert len(factory.sessions) == 2
         assert all(session.closed for session in factory.sessions)
         assert factory.sessions[0].session_id != factory.sessions[1].session_id
@@ -633,10 +670,12 @@ def test_runtime_verify_mismatch_fails_without_approval_success(tmp_path: Path) 
             return data
 
     fixture = TamperedFixture(secret=TEST_APPROVAL_KEY)
+    event_log = tmp_path / "verify-fail-events.jsonl"
     with runtime_backend(
         tmp_path,
         model_provider=_provider(),
         fixture_client=fixture,
+        event_sink=JsonlEventSink(event_log),
     ) as (client, app, fixture_client, _, _):
         result = _run_agent(client)
         run_id = result["run_id"]
@@ -666,6 +705,148 @@ def test_runtime_verify_mismatch_fails_without_approval_success(tmp_path: Path) 
         assert approve.status_code == 409
         assert error_type(approve) == "approval_failed"
         assert fixture_client.call_count("POST /api/orders") == 0
+        assert client.get("/api/audit/verify", headers=FINANCE_HEADERS).json()["valid"] is True
+        failed_events = [
+            json.loads(line)
+            for line in event_log.read_text(encoding="utf-8").splitlines()
+        ]
+        assert [event["type"] for event in failed_events] == ["run.started", "run.failed"]
+
+
+def test_runtime_resume_crash_after_db_switch_recovers_with_pending_marker(
+    tmp_path: Path,
+) -> None:
+    provider = ScriptedModelProvider(
+        [proposal_response(DEFAULT_PROPOSAL), proposal_response(DEFAULT_PROPOSAL)]
+    )
+    with runtime_backend(tmp_path, model_provider=provider) as (
+        client,
+        app,
+        fixture,
+        factory,
+        _,
+    ):
+        paused = _run_agent(client, budget={"max_steps": 2})
+        run_id = paused["run_id"]
+        assert paused["task_state"] == "paused_budget"
+        assert len(factory.sessions) == 1
+        service = app.state.agent_runtime_service
+        original_invoke_resume = service.runtime.invoke_resume
+        crash_calls: list[str] = []
+
+        def crash_invoke_resume(run_id_arg: str, updates: dict[str, Any]) -> Any:
+            crash_calls.append(run_id_arg)
+            raise SystemExit("simulated crash after DB state switch before graph")
+
+        service.runtime.invoke_resume = crash_invoke_resume
+        with pytest.raises(SystemExit):
+            service.resume_agent_run(
+                user=DemoUser(username="employee", role="employee"),
+                run_id=run_id,
+                payload=None,
+            )
+        assert crash_calls == [run_id]
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            assert run is not None
+            assert run.task_state == "planning"
+            result_after_crash = json.loads(run.result_json)
+            assert result_after_crash["resume_pending"] is True
+            assert result_after_crash.get("draft") is None
+            assert (
+                session.scalars(select(Approval).where(Approval.run_id == run_id)).all() == []
+            )
+        state_after_crash = service.runtime.get_thread_state(run_id)
+        assert state_after_crash is not None
+        assert state_after_crash["status"] == "paused_budget"
+        assert state_after_crash["draft_created"] is False
+        assert fixture.call_count("POST /api/drafts") == 0
+        assert len(factory.sessions) == 1
+
+        # planning without resume_pending must still be rejected with 409.
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            assert run is not None
+            result_no_pending = json.loads(run.result_json)
+            result_no_pending.pop("resume_pending", None)
+            run.result_json = canonical_json(result_no_pending)
+            session.commit()
+        no_pending = client.post(
+            f"/api/agent/runs/{run_id}/resume",
+            headers=EMPLOYEE_HEADERS,
+            json={},
+        )
+        assert no_pending.status_code == 409
+        assert error_type(no_pending) == "run_state_conflict"
+        assert no_pending.json()["error"]["resume_pending"] is False
+        assert len(factory.sessions) == 1
+        assert fixture.call_count("POST /api/drafts") == 0
+
+        # Restore the pending marker left by the crashed attempt and retry resume.
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            assert run is not None
+            result_restored = json.loads(run.result_json)
+            result_restored["resume_pending"] = True
+            run.result_json = canonical_json(result_restored)
+            session.commit()
+        service.runtime.invoke_resume = original_invoke_resume
+        resumed_response = client.post(
+            f"/api/agent/runs/{run_id}/resume",
+            headers=EMPLOYEE_HEADERS,
+            json={},
+        )
+        assert resumed_response.status_code == 200, resumed_response.text
+        resumed = resumed_response.json()
+        assert resumed["task_state"] == "awaiting_approval"
+        assert resumed["stop_reason"] == "awaiting_approval"
+        assert resumed["approval_id"]
+        assert resumed["resume_count"] == 1
+        assert resumed["usage"]["steps"] == 8
+        assert resumed["window_usage"]["steps"] == 6
+        assert len(factory.sessions) == 2
+        assert all(session.closed for session in factory.sessions)
+        assert factory.sessions[0].session_id != factory.sessions[1].session_id
+        observe_steps = [step for step in resumed["steps"] if step["node"] == "observe"]
+        assert len(observe_steps) == 2
+        assert len({step["payload"]["browser_session_id"] for step in observe_steps}) == 2
+        assert fixture.call_count("POST /api/drafts") == 1
+        assert _count_rows(app, Approval, run_id) == 1
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            assert run is not None
+            assert "resume_pending" not in json.loads(run.result_json)
+        audits = _audit_types(app, run_id)
+        assert audits.count("run_resumed") == 2
+        assert audits.count("draft_created") == 1
+        assert audits.count("approval_requested") == 1
+        assert client.get("/api/audit/verify", headers=FINANCE_HEADERS).json()["valid"] is True
+
+        # pending marker + existing draft/approval must be rejected, never duplicated.
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            assert run is not None
+            result_side_effect = json.loads(run.result_json)
+            result_side_effect["resume_pending"] = True
+            run.result_json = canonical_json(result_side_effect)
+            run.task_state = "planning"
+            run.run_status = "running"
+            session.commit()
+        sessions_before = len(factory.sessions)
+        side_effect_conflict = client.post(
+            f"/api/agent/runs/{run_id}/resume",
+            headers=EMPLOYEE_HEADERS,
+            json={},
+        )
+        assert side_effect_conflict.status_code == 409
+        assert error_type(side_effect_conflict) == "run_state_conflict"
+        assert (
+            side_effect_conflict.json()["error"]["reason"]
+            == "resume_pending_side_effects"
+        )
+        assert len(factory.sessions) == sessions_before
+        assert fixture.call_count("POST /api/drafts") == 1
+        assert _count_rows(app, Approval, run_id) == 1
         assert client.get("/api/audit/verify", headers=FINANCE_HEADERS).json()["valid"] is True
 
 

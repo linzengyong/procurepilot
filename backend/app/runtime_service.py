@@ -559,6 +559,7 @@ class AgentRuntimeService:
             result["budget_limits"] = limits
             result["resume_count"] = resume_count
             result["budget_pause_reason"] = reason
+            result.pop("resume_pending", None)
             if recommendation is not None:
                 result["recommendation"] = recommendation
             self._set_result(run, result)
@@ -654,6 +655,7 @@ class AgentRuntimeService:
                 }
             )
             result.pop("error", None)
+            result.pop("resume_pending", None)
             self._set_result(run, result)
             self._append_step(
                 session,
@@ -792,6 +794,7 @@ class AgentRuntimeService:
                 result["recommendation"] = recommendation
             if draft is not None:
                 result["draft"] = draft
+            result.pop("resume_pending", None)
             self._set_result(run, result)
             self._append_step(
                 session,
@@ -957,6 +960,36 @@ class AgentRuntimeService:
             final_state = self.runtime.get_thread_state(run_id) or {}
         return self._build_response(run_id, final_state)
 
+    def _has_resume_side_effects(
+        self,
+        session: Session,
+        run_id: str,
+        result: dict[str, Any],
+        state: dict[str, Any],
+    ) -> bool:
+        if result.get("draft"):
+            return True
+        if state.get("draft_created") is True or state.get("approval_created") is True:
+            return True
+        if state.get("draft") or state.get("approval_id"):
+            return True
+        approval_exists = session.scalar(
+            select(Approval.approval_id).where(Approval.run_id == run_id).limit(1)
+        )
+        return approval_exists is not None
+
+    def _clear_resume_pending(self, run_id: str) -> None:
+        with self._write_session() as session:
+            run = session.execute(
+                select(Run).where(Run.run_id == run_id).with_for_update()
+            ).scalar_one_or_none()
+            if run is None:
+                return
+            result = self._result(run)
+            if result.pop("resume_pending", None) is not None:
+                self._set_result(run, result)
+                session.commit()
+
     def resume_agent_run(
         self,
         *,
@@ -974,28 +1007,32 @@ class AgentRuntimeService:
                     f"run {run_id} was not found",
                     suggested_fix="check run_id",
                 )
-            if run.task_state != TaskState.PAUSED_BUDGET.value:
-                summary = self._run_summary(run)
-                task_state = run.task_state
-            else:
-                summary = {}
-                task_state = run.task_state
-        if task_state != TaskState.PAUSED_BUDGET.value:
+            summary = self._run_summary(run)
+            task_state = run.task_state
+            resume_pending = self._result(run).get("resume_pending") is True
+        is_paused_resume = task_state == TaskState.PAUSED_BUDGET.value
+        is_pending_retry = (
+            task_state == TaskState.PLANNING.value and resume_pending
+        )
+        if not (is_paused_resume or is_pending_retry):
             raise AppError(
                 409,
                 "run_state_conflict",
-                f"run cannot be resumed from state {task_state}; only paused_budget is resumable",
+                f"run cannot be resumed from state {task_state}; only paused_budget "
+                "or crash-pending planning is resumable",
                 retryable=False,
-                suggested_fix="create a new run or resume only a paused_budget run",
+                suggested_fix=(
+                    "create a new run or resume only a paused_budget or "
+                    "resume_pending planning run"
+                ),
                 extra={
                     "run_id": run_id,
                     "task_state": task_state,
                     "required_state": TaskState.PAUSED_BUDGET.value,
+                    "resume_pending": resume_pending,
                 },
                 body_extra={"run": summary},
             )
-        override = payload.budget if payload is not None else None
-        limits = self._effective_limits(override)
         existing_state = self.runtime.get_thread_state(run_id)
         if existing_state is None:
             raise AppError(
@@ -1004,8 +1041,37 @@ class AgentRuntimeService:
                 "run has no persisted LangGraph checkpoint to resume",
                 retryable=False,
                 suggested_fix="inspect checkpoint storage or create a new run",
-                extra={"run_id": run_id, "task_state": "paused_budget"},
+                extra={"run_id": run_id, "task_state": task_state},
             )
+        if is_pending_retry:
+            with self.session_factory() as session:
+                run = session.get(Run, run_id)
+                if run is None:
+                    raise AppError(404, "run_not_found", f"run {run_id} was not found")
+                result_now = self._result(run)
+                if self._has_resume_side_effects(
+                    session, run_id, result_now, existing_state
+                ):
+                    raise AppError(
+                        409,
+                        "run_state_conflict",
+                        "pending resume cannot be retried because a draft or approval "
+                        "already exists",
+                        retryable=False,
+                        suggested_fix=(
+                            "inspect the existing draft/approval; create a new run if "
+                            "another attempt is needed"
+                        ),
+                        extra={
+                            "run_id": run_id,
+                            "task_state": run.task_state,
+                            "resume_pending": True,
+                            "reason": "resume_pending_side_effects",
+                        },
+                        body_extra={"run": self._run_summary(run)},
+                    )
+        override = payload.budget if payload is not None else None
+        limits = self._effective_limits(override)
         resume_count = int(existing_state.get("resume_count") or 0) + 1
         with self._write_session() as session:
             run = session.execute(
@@ -1013,66 +1079,119 @@ class AgentRuntimeService:
             ).scalar_one_or_none()
             if run is None:
                 raise AppError(404, "run_not_found", f"run {run_id} was not found")
-            if run.task_state != TaskState.PAUSED_BUDGET.value:
-                raise AppError(
-                    409,
-                    "run_state_conflict",
-                    f"run cannot be resumed from state {run.task_state}",
-                    retryable=False,
-                    extra={
-                        "run_id": run_id,
-                        "task_state": run.task_state,
-                        "required_state": TaskState.PAUSED_BUDGET.value,
-                    },
-                    body_extra={"run": self._run_summary(run)},
-                )
-            self._transition_run(
-                session,
-                run,
-                TaskState.PLANNING,
-                clear_stop_reason=True,
-            )
             result = self._result(run)
+            if is_paused_resume:
+                if run.task_state != TaskState.PAUSED_BUDGET.value:
+                    raise AppError(
+                        409,
+                        "run_state_conflict",
+                        f"run cannot be resumed from state {run.task_state}",
+                        retryable=False,
+                        extra={
+                            "run_id": run_id,
+                            "task_state": run.task_state,
+                            "required_state": TaskState.PAUSED_BUDGET.value,
+                        },
+                        body_extra={"run": self._run_summary(run)},
+                    )
+                self._transition_run(
+                    session,
+                    run,
+                    TaskState.PLANNING,
+                    clear_stop_reason=True,
+                )
+                resume_retry = False
+                from_state = TaskState.PAUSED_BUDGET.value
+            else:
+                if (
+                    run.task_state != TaskState.PLANNING.value
+                    or result.get("resume_pending") is not True
+                ):
+                    raise AppError(
+                        409,
+                        "run_state_conflict",
+                        f"run cannot retry a pending resume from state {run.task_state}",
+                        retryable=False,
+                        extra={
+                            "run_id": run_id,
+                            "task_state": run.task_state,
+                            "resume_pending": result.get("resume_pending") is True,
+                        },
+                        body_extra={"run": self._run_summary(run)},
+                    )
+                if self._has_resume_side_effects(session, run_id, result, existing_state):
+                    raise AppError(
+                        409,
+                        "run_state_conflict",
+                        "pending resume cannot be retried because a draft or approval "
+                        "already exists",
+                        retryable=False,
+                        suggested_fix=(
+                            "inspect the existing draft/approval; create a new run if "
+                            "another attempt is needed"
+                        ),
+                        extra={
+                            "run_id": run_id,
+                            "task_state": run.task_state,
+                            "resume_pending": True,
+                            "reason": "resume_pending_side_effects",
+                        },
+                        body_extra={"run": self._run_summary(run)},
+                    )
+                resume_retry = True
+                from_state = TaskState.PLANNING.value
             usage = result.get("usage") or existing_state.get("usage") or {}
+            window_usage = empty_usage().model_dump()
             run.budget_json = canonical_json(
                 self._budget_metadata(
                     limits,
                     usage=usage,
-                    window_usage=empty_usage().model_dump(),
+                    window_usage=window_usage,
                     resume_count=resume_count,
                 )
             )
             result["resume_count"] = resume_count
             result["budget_limits"] = limits.model_dump()
+            result["resume_pending"] = True
+            result.pop("budget_pause_reason", None)
             self._set_result(run, result)
+            step_payload: dict[str, Any] = {
+                "from_state": from_state,
+                "to_state": TaskState.PLANNING.value,
+                "new_limits": limits.model_dump(),
+                "new_budget_window": True,
+                "resume_count": resume_count,
+                "reobserve_required": True,
+                "resume_retry": resume_retry,
+            }
+            audit_details: dict[str, Any] = {
+                "from_state": from_state,
+                "to_state": TaskState.PLANNING.value,
+                "new_limits": limits.model_dump(),
+                "new_budget_window": True,
+                "resume_count": resume_count,
+                "usage": audit_usage(usage_from_dict(usage)),
+                "resume_retry": resume_retry,
+            }
+            if resume_retry:
+                step_payload["state_transition_skipped"] = True
+                step_payload["resume_pending"] = True
+                audit_details["state_transition_skipped"] = True
+                audit_details["resume_pending"] = True
             self._append_step(
                 session,
                 run_id,
                 node="resume",
                 action="resume_run",
                 status="ok",
-                payload={
-                    "from_state": TaskState.PAUSED_BUDGET.value,
-                    "to_state": TaskState.PLANNING.value,
-                    "new_limits": limits.model_dump(),
-                    "new_budget_window": True,
-                    "resume_count": resume_count,
-                    "reobserve_required": True,
-                },
+                payload=step_payload,
             )
             audit.append_audit(
                 session,
                 run_id=run_id,
                 event_type="run_resumed",
                 actor=actor,
-                details={
-                    "from_state": TaskState.PAUSED_BUDGET.value,
-                    "to_state": TaskState.PLANNING.value,
-                    "new_limits": limits.model_dump(),
-                    "new_budget_window": True,
-                    "resume_count": resume_count,
-                    "usage": audit_usage(usage_from_dict(usage)),
-                },
+                details=audit_details,
             )
             session.commit()
         final_state: dict[str, Any]
@@ -1089,6 +1208,8 @@ class AgentRuntimeService:
         except Exception as exc:
             self._handle_runtime_exception(run_id, actor, exc)
             final_state = self.runtime.get_thread_state(run_id) or {}
+        else:
+            self._clear_resume_pending(run_id)
         return self._build_response(run_id, final_state)
 
     def _handle_runtime_exception(self, run_id: str, actor: str, exc: Exception) -> None:

@@ -113,6 +113,37 @@ def test_null_and_jsonl_event_sinks_append_without_leaking_sensitive_data(
     asyncio.run(scenario())
 
 
+def test_run_completed_event_schema_accepts_safe_payload_and_rejects_sensitive_keys() -> None:
+    completed = make_event(
+        "run.completed",
+        run_id="run_1",
+        payload={
+            "approval_id": "apr_1",
+            "task_state": "awaiting_payment",
+            "stop_reason": "awaiting_payment",
+            "order_id": "order_1",
+            "replayed": False,
+        },
+    )
+    dumped = completed.model_dump_json()
+    assert completed.type == "run.completed"
+    assert "order_1" in dumped
+    assert "approval_token" not in dumped
+    assert "authorization" not in dumped.lower()
+    with pytest.raises(ValidationError):
+        make_event(
+            "run.completed",
+            run_id="run_1",
+            payload={"approval_token": "jwt-like", "order_id": "order_1"},
+        )
+    with pytest.raises(ValidationError):
+        make_event(
+            "run.completed",
+            run_id="run_1",
+            payload={"phone": "13800001234", "order_id": "order_1"},
+        )
+
+
 def test_jsonl_event_sink_failure_does_not_break_business(tmp_path: Path) -> None:
     blocking_file = tmp_path / "blocking"
     blocking_file.write_text("not a directory", encoding="utf-8")

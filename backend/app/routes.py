@@ -114,6 +114,26 @@ def create_router(
             )
         except Exception:
             pass
+        if result.get("task_state") in {"awaiting_payment", "completed"}:
+            completed_payload: dict[str, Any] = {
+                "approval_id": approval_id,
+                "task_state": result.get("task_state"),
+                "stop_reason": result.get("stop_reason"),
+                "replayed": bool(result.get("replayed", False)),
+            }
+            if order is not None and order.get("order_id") is not None:
+                completed_payload["order_id"] = order.get("order_id")
+            try:
+                emit_event_sync(
+                    event_sink,
+                    make_event(
+                        "run.completed",
+                        run_id=result.get("run_id"),
+                        payload=completed_payload,
+                    ),
+                )
+            except Exception:
+                pass
         return result
 
     @router.post("/api/approvals/{approval_id}/reject")
