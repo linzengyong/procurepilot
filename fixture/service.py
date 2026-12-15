@@ -42,10 +42,8 @@ from fixture.schemas import (
     DevTokenResponse,
     DraftCreateRequest,
     DraftResponse,
-    InvoiceInput,
     OrderCreateRequest,
     OrderResponse,
-    ShippingInput,
 )
 from fixture.security import (
     ApprovalClaims,
@@ -109,25 +107,27 @@ class FixtureService:
                     "stored draft payload is missing shipping/invoice",
                     suggested_fix="create a new draft",
                 )
-            req = DraftCreateRequest(
-                merchant_id=old.merchant_id,
-                sku=old.sku,
-                qty=old.qty,
-                shipping=ShippingInput(
-                    recipient=str(shipping_raw.get("recipient", "")),
-                    phone=str(shipping_raw.get("phone", "")),
-                    address=str(shipping_raw.get("address", "")),
-                    method=str(shipping_raw.get("method") or "standard"),
-                ),
-                invoice=InvoiceInput(
-                    type=str(invoice_raw.get("type") or "personal"),
-                    title=str(invoice_raw.get("title", "")),
-                    tax_id=(
-                        str(invoice_raw["tax_id"])
-                        if invoice_raw.get("tax_id") not in (None, "")
-                        else None
-                    ),
-                ),
+            req = DraftCreateRequest.model_validate(
+                {
+                    "merchant_id": old.merchant_id,
+                    "sku": old.sku,
+                    "qty": old.qty,
+                    "shipping": {
+                        "recipient": str(shipping_raw.get("recipient", "")),
+                        "phone": str(shipping_raw.get("phone", "")),
+                        "address": str(shipping_raw.get("address", "")),
+                        "method": str(shipping_raw.get("method") or "standard"),
+                    },
+                    "invoice": {
+                        "type": str(invoice_raw.get("type") or "personal"),
+                        "title": str(invoice_raw.get("title", "")),
+                        "tax_id": (
+                            str(invoice_raw["tax_id"])
+                            if invoice_raw.get("tax_id") not in (None, "")
+                            else None
+                        ),
+                    },
+                }
             )
         return self._create_draft(req, audit_event_type="draft_reconfirmed")
 

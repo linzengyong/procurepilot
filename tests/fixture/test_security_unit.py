@@ -147,7 +147,9 @@ def test_token_rejects_tampering_expiry_and_missing_claims() -> None:
         verify_token(token, "different-key")
     assert exc_info.value.error_type == "invalid_approval_token"
 
-    tampered_sig = sig_part[:-1] + ("A" if sig_part[-1] != "A" else "B")
+    # Mutate a middle base64url char: the final char of a 43-char signature can
+    # differ only in padding bits and decode to the same 32-byte HMAC.
+    tampered_sig = sig_part[:10] + ("A" if sig_part[10] != "A" else "B") + sig_part[11:]
     with pytest.raises(TokenError) as exc_info:
         verify_token(f"{payload_part}.{tampered_sig}", HMAC_KEY)
     assert exc_info.value.error_type == "invalid_approval_token"
