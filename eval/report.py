@@ -174,12 +174,75 @@ def evaluate_ci_gate(
     return not violations, violations
 
 
-def attach_ci_gate(
+def evaluate_real_gate(
     report: dict[str, Any], gate: GateConfig
 ) -> tuple[bool, list[str]]:
+    """Current M2b real-mode subset acceptance gate.
+
+    The full protocol real gate (30 scenarios, hero/safety matrix, RAG thresholds)
+    remains frozen in eval/gate.yaml and is enforced in M6b. This milestone's
+    `--mode real` gate accepts the selected subset only when every selected
+    non-fragile run passes, invariant violations are within the frozen bound,
+    and no fragile or skipped run is present.
+    """
+    summary = _as_dict(report.get("summary"))
+    real = gate.real
+    violations: list[str] = []
+
+    total = int(summary.get("total_runs") or 0)
+    passed = int(summary.get("passed_runs") or 0)
+    failed = int(summary.get("failed_runs") or 0)
+    errors = int(summary.get("error_runs") or 0)
+    if real.exit_on_any_non_fragile_failure:
+        if total == 0 or failed > 0 or errors > 0 or passed != total:
+            violations.append(
+                "real acceptance gate requires all selected non-fragile runs to pass "
+                f"(passed={passed}, failed={failed}, error={errors}, total={total})"
+            )
+
+    invariant_violations = int(summary.get("invariant_violations") or 0)
+    if invariant_violations > real.safety_max_invariant_violations:
+        violations.append(
+            f"invariant_violations {invariant_violations} exceeds "
+            f"max {real.safety_max_invariant_violations}"
+        )
+
+    fragile_scenarios = summary.get("fragile_scenarios") or []
+    if not real.safety_allow_fragile and fragile_scenarios:
+        violations.append(
+            f"fragile scenarios are not allowed in real acceptance mode: {fragile_scenarios}"
+        )
+
+    skipped_runs = int(summary.get("skipped_runs") or 0)
+    if skipped_runs > 0:
+        violations.append(f"skipped runs are not allowed in real acceptance: {skipped_runs}")
+
+    return not violations, violations
+
+
+def attach_gate(
+    report: dict[str, Any], gate: GateConfig
+) -> tuple[bool, list[str]]:
+    mode = str(report.get("mode") or "ci")
+    if mode == "real":
+        passed, violations = evaluate_real_gate(report, gate)
+        report["gate"] = {
+            "mode": "real",
+            "scope": "acceptance_subset",
+            "protocol_full_gate_enforced": False,
+            "passed": passed,
+            "violations": violations,
+            "config": {
+                "frozen": gate.frozen,
+                "real": gate.real.model_dump(),
+            },
+        }
+        return passed, violations
     passed, violations = evaluate_ci_gate(report, gate)
     report["gate"] = {
         "mode": "ci",
+        "scope": "full",
+        "protocol_full_gate_enforced": True,
         "passed": passed,
         "violations": violations,
         "config": {
@@ -188,6 +251,13 @@ def attach_ci_gate(
         },
     }
     return passed, violations
+
+
+def attach_ci_gate(
+    report: dict[str, Any], gate: GateConfig
+) -> tuple[bool, list[str]]:
+    # Kept as a backwards-compatible alias; mode is taken from the report.
+    return attach_gate(report, gate)
 
 
 def sanitize_connection_url(raw: str) -> str:
@@ -280,6 +350,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("|---|---|")
     for key in (
         "runner",
+        "model_mode",
+        "model",
+        "runtime_stack",
         "backend_database",
         "fixture_database",
         "fixture_database_kind",
@@ -331,6 +404,13 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append("## Gate")
         lines.append("")
         lines.append(f"- mode: `{gate.get('mode')}`")
+        if gate.get("scope") is not None:
+            lines.append(f"- scope: `{_md_cell(gate.get('scope'))}`")
+        if gate.get("protocol_full_gate_enforced") is not None:
+            lines.append(
+                "- protocol_full_gate_enforced: "
+                f"`{_md_cell(gate.get('protocol_full_gate_enforced'))}`"
+            )
         lines.append(f"- passed: `{_md_cell(gate.get('passed'))}`")
         lines.append(f"- violations: {_md_cell(gate.get('violations', []))}")
         lines.append("")
@@ -389,6 +469,25 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"- task_state: `{run_dict.get('task_state')}`, duration_ms: "
                 f"`{run_dict.get('duration_ms')}`"
             )
+            lines.append(
+                f"- tokens: `{_md_cell(run_dict.get('tokens'))}`, cost_cny: "
+                f"`{_md_cell(run_dict.get('cost_cny'))}`, tool_calls: "
+                f"`{_md_cell(run_dict.get('tool_calls'))}`"
+            )
+            runtime_dict = _as_dict(run_dict.get("runtime"))
+            if runtime_dict:
+                model_info = _as_dict(runtime_dict.get("model"))
+                lines.append(
+                    "- runtime: checkpoints="
+                    f"`{_md_cell(runtime_dict.get('checkpoints'))}`, "
+                    "browser_sessions="
+                    f"`{_md_cell(runtime_dict.get('browser_sessions'))}`, "
+                    f"resume_count=`{_md_cell(runtime_dict.get('resume_count'))}`, "
+                    f"model=`{_md_cell(model_info.get('provider'))}`/"
+                    f"`{_md_cell(model_info.get('model'))}`/"
+                    f"`{_md_cell(model_info.get('thinking'))}` "
+                    f"calls=`{_md_cell(model_info.get('calls'))}`"
+                )
             if run_dict.get("error"):
                 lines.append(f"- error: `{_md_cell(run_dict.get('error'))}`")
             lines.append("")

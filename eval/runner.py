@@ -20,17 +20,29 @@ import uvicorn
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, inspect, select, text
 from sqlalchemy.engine import make_url
 
 from backend.app.config import Settings as BackendSettings
 from backend.app.db import create_db_engine
 from backend.app.factory import create_app as create_backend_app
 from backend.app.models import Approval, AuditEvent, Run, Step
+from backend.model.fake import (
+    ScriptedModelProvider,
+    proposal_response,
+    scripted_error_response,
+)
+from backend.model.provider import (
+    DEEPSEEK_MODEL_ID,
+    DeepSeekProvider,
+    ModelProvider,
+    ModelRequest,
+    ModelResponse,
+)
 from eval.checks import evaluate_scenario_assertions
 from eval.loader import ROOT
 from eval.report import (
-    attach_ci_gate,
+    attach_gate,
     build_report,
     render_markdown,
     sanitize_connection_url,
@@ -39,7 +51,12 @@ from eval.report import (
     write_reports,
 )
 from eval.schema import (
+    AgentResumeAction,
+    AgentRunAction,
     ApproveAction,
+    CiErrorEntry,
+    CiProposalEntry,
+    CiRawEntry,
     CreateRunAction,
     GateConfig,
     RejectAction,
@@ -114,6 +131,408 @@ def _same_database_schema(backend_url: str, fixture_url: str) -> bool:
         and backend.port == fixture.port
         and (backend.database or "") == (fixture.database or "")
     )
+
+
+def _clear_backend_tables(engine: Any) -> None:
+    if engine is None:
+        return
+    with engine.begin() as connection:
+        connection.execute(delete(AuditEvent))
+        connection.execute(delete(Approval))
+        connection.execute(delete(Step))
+        connection.execute(delete(Run))
+        tables = set(inspect(connection).get_table_names())
+        for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+            if table in tables:
+                connection.execute(text(f"DELETE FROM {table}"))
+
+
+def load_real_settings() -> BackendSettings:
+    """Load real-mode settings from environment and the repo `.env` file.
+
+    Explicit environment variables take precedence over `.env`, which lets a
+    caller (or test) disable a local key with `DEEPSEEK_API_KEY=""`.
+    """
+    return BackendSettings(_env_file=ROOT / ".env")  # type: ignore[call-arg]
+
+
+def build_real_model_provider(
+    settings: BackendSettings, *, transport: httpx.BaseTransport | None = None
+) -> DeepSeekProvider:
+    return DeepSeekProvider(
+        api_key=settings.deepseek_api_key,
+        base_url=settings.deepseek_base_url,
+        model=settings.deepseek_model,
+        thinking=settings.deepseek_thinking,
+        timeout_seconds=settings.deepseek_timeout_seconds,
+        max_retries=settings.deepseek_max_retries,
+        input_price_cny_per_million=settings.deepseek_input_price_cny_per_million,
+        output_price_cny_per_million=settings.deepseek_output_price_cny_per_million,
+        transport=transport,
+    )
+
+
+class _ScriptedProviderSlot:
+    """Per-scenario resettable ScriptedModelProvider injected in CI mode."""
+
+    def __init__(self) -> None:
+        self.model = DEEPSEEK_MODEL_ID
+        self.thinking = "disabled"
+        self._provider = ScriptedModelProvider([])
+        self._responses_scripted = 0
+
+    def reset(self, provider: ScriptedModelProvider, *, responses_scripted: int) -> None:
+        self._provider = provider
+        self._responses_scripted = responses_scripted
+        self.model = provider.model
+        self.thinking = provider.thinking
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        return self._provider.complete(request)
+
+    def model_evidence_snapshot(self) -> dict[str, Any]:
+        calls = len(self._provider.requests)
+        consumed = min(calls, self._responses_scripted)
+        return {
+            "provider": "scripted",
+            "model": self.model,
+            "thinking": self.thinking,
+            "calls": calls,
+            "responses_scripted": self._responses_scripted,
+            "responses_consumed": consumed,
+            "unscripted_calls": max(0, calls - self._responses_scripted),
+            "script_exhausted": bool(self._responses_scripted)
+            and consumed >= self._responses_scripted,
+        }
+
+
+def build_ci_scripted_provider(
+    scenario: Scenario,
+) -> tuple[ScriptedModelProvider, int]:
+    entries: list[Any] = []
+    for entry in scenario.ci_model:
+        if isinstance(entry, CiProposalEntry):
+            entries.append(
+                proposal_response(
+                    {
+                        "merchant_id": entry.merchant_id,
+                        "sku": entry.sku,
+                        "qty": entry.qty,
+                        "rationale": entry.rationale,
+                    }
+                )
+            )
+        elif isinstance(entry, CiRawEntry):
+            entries.append(entry.content)
+        elif isinstance(entry, CiErrorEntry):
+            entries.append(
+                scripted_error_response(
+                    entry.error_type,
+                    message=(
+                        entry.message
+                        if entry.message is not None
+                        else "simulated scripted model error"
+                    ),
+                    retryable=entry.retryable,
+                    status_code=entry.status_code,
+                    attempts=entry.attempts,
+                )
+            )
+        else:
+            raise ScenarioExecutionError(f"unsupported ci_model entry: {type(entry).__name__}")
+    return ScriptedModelProvider(entries), len(entries)
+
+
+def _checkpoint_counts(backend_engine: Any, run_id: str | None) -> dict[str, int]:
+    counts = {"checkpoints": 0, "checkpoint_blobs": 0, "checkpoint_writes": 0}
+    if backend_engine is None or not run_id:
+        return counts
+    with backend_engine.connect() as connection:
+        tables = set(inspect(connection).get_table_names())
+        for table in counts:
+            if table in tables:
+                counts[table] = int(
+                    connection.execute(
+                        text(f"SELECT COUNT(*) FROM {table} WHERE thread_id = :run_id"),
+                        {"run_id": run_id},
+                    ).scalar_one()
+                )
+    return counts
+
+
+def _usage_report_fields(
+    runtime_scenario: bool, usage: Any
+) -> dict[str, Any]:
+    if not runtime_scenario or not isinstance(usage, dict):
+        return {"tokens": None, "cost_cny": None, "tool_calls": None}
+    raw_total = usage.get("total_tokens")
+    tokens = (
+        raw_total
+        if isinstance(raw_total, int) and not isinstance(raw_total, bool)
+        else None
+    )
+    raw_tool_calls = usage.get("tool_calls")
+    tool_calls = (
+        raw_tool_calls
+        if isinstance(raw_tool_calls, int) and not isinstance(raw_tool_calls, bool)
+        else None
+    )
+    raw_cost = usage.get("estimated_cost_cny")
+    cost_cny = (
+        raw_cost
+        if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool)
+        else None
+    )
+    return {"tokens": tokens, "cost_cny": cost_cny, "tool_calls": tool_calls}
+
+
+def _safe_recommendation(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    allowed_keys = (
+        "merchant_id",
+        "sku",
+        "qty",
+        "name",
+        "brand",
+        "price",
+        "stock",
+        "warranty_months",
+        "lead_time_days",
+        "rating",
+        "source_url",
+        "snapshot_id",
+        "observed_at",
+        "observation_hash",
+        "policy_version",
+    )
+    result = {key: value[key] for key in allowed_keys if key in value}
+    return result or None
+
+
+def _safe_draft(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    allowed_keys = (
+        "draft_id",
+        "merchant_id",
+        "sku",
+        "qty",
+        "unit_price",
+        "shipping_fee",
+        "expected_total",
+        "currency",
+        "quote_version",
+        "payload_hash",
+        "idempotency_key",
+        "status",
+        "created_at",
+    )
+    result = {key: value[key] for key in allowed_keys if key in value}
+    return result or None
+
+
+def _safe_order(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    allowed_keys = (
+        "order_id",
+        "merchant_id",
+        "sku",
+        "qty",
+        "status",
+        "quote_version",
+        "unit_price",
+        "expected_total",
+        "currency",
+        "payload_hash",
+        "idempotency_key",
+        "draft_id",
+        "created_at",
+        "replayed",
+    )
+    result = {key: value[key] for key in allowed_keys if key in value}
+    return result or None
+
+
+def _safe_approval(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    allowed_keys = (
+        "approval_id",
+        "run_id",
+        "action",
+        "payload_hash",
+        "quote_version",
+        "amount",
+        "approver_id",
+        "decision",
+        "reason",
+        "expires_at",
+        "decided_at",
+        "created_at",
+    )
+    result = {key: value[key] for key in allowed_keys if key in value}
+    return result or None
+
+
+def _safe_error(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    allowed_keys = (
+        "error_type",
+        "message",
+        "retryable",
+        "status_code",
+        "reasons",
+        "mismatched_fields",
+    )
+    result = {key: value[key] for key in allowed_keys if key in value}
+    return result or None
+
+
+def _summarize_steps(steps: list[Any]) -> list[dict[str, Any]]:
+    summaries: list[dict[str, Any]] = []
+    safe_payload_keys = (
+        "browser_session_id",
+        "observation_hash",
+        "offer_count",
+        "error_type",
+        "retryable",
+        "status_code",
+        "policy_version",
+        "allowed",
+        "reasons",
+        "model",
+        "thinking",
+        "latency_ms",
+        "attempts",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "estimated_cost_cny",
+        "reasoning_content_present",
+        "tool_calls_count",
+        "draft_id",
+        "approval_id",
+        "payload_hash",
+        "quote_version",
+        "expected_total",
+        "idempotency_key",
+        "reason",
+        "trigger_node",
+        "resume_count",
+        "from_state",
+        "to_state",
+        "resume_retry",
+    )
+    for raw_step in steps:
+        step = _as_dict(raw_step)
+        payload = _as_dict(step.get("payload"))
+        summary: dict[str, Any] = {
+            "step_no": step.get("step_no"),
+            "node": step.get("node"),
+            "action": step.get("action"),
+            "status": step.get("status"),
+            "duration_ms": step.get("duration_ms"),
+        }
+        for key in safe_payload_keys:
+            if key in payload:
+                summary[key] = payload[key]
+        summaries.append(summary)
+    return summaries
+
+
+def _build_model_evidence(
+    *,
+    model_mode: str,
+    model_meta: dict[str, Any] | None,
+    model_provider: Any,
+    step_summaries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    meta = _as_dict(model_meta)
+    plan_steps: list[dict[str, Any]] = []
+    for step in step_summaries:
+        if step.get("node") != "plan" or step.get("action") != "model_plan":
+            continue
+        entry: dict[str, Any] = {"status": step.get("status")}
+        for key in (
+            "error_type",
+            "model",
+            "thinking",
+            "latency_ms",
+            "attempts",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "estimated_cost_cny",
+            "reasoning_content_present",
+            "tool_calls_count",
+        ):
+            if key in step:
+                entry[key] = step[key]
+        plan_steps.append(entry)
+    usage_aggregate: dict[str, Any] | None = None
+    token_steps = [
+        step
+        for step in plan_steps
+        if isinstance(step.get("total_tokens"), int)
+        and not isinstance(step.get("total_tokens"), bool)
+    ]
+    if token_steps:
+        prompt_total = sum(
+            int(step.get("prompt_tokens") or 0)
+            if isinstance(step.get("prompt_tokens"), int)
+            and not isinstance(step.get("prompt_tokens"), bool)
+            else 0
+            for step in token_steps
+        )
+        completion_total = sum(
+            int(step.get("completion_tokens") or 0)
+            if isinstance(step.get("completion_tokens"), int)
+            and not isinstance(step.get("completion_tokens"), bool)
+            else 0
+            for step in token_steps
+        )
+        total_tokens = sum(int(step["total_tokens"]) for step in token_steps)
+        costs = [
+            float(step["estimated_cost_cny"])
+            for step in token_steps
+            if isinstance(step.get("estimated_cost_cny"), (int, float))
+            and not isinstance(step.get("estimated_cost_cny"), bool)
+        ]
+        usage_aggregate = {
+            "prompt_tokens": prompt_total,
+            "completion_tokens": completion_total,
+            "total_tokens": total_tokens,
+            "estimated_cost_cny": round(sum(costs), 8) if costs else None,
+        }
+    evidence: dict[str, Any] = {
+        "mode": model_mode,
+        "provider": meta.get("provider")
+        or ("deepseek" if model_mode == "deepseek" else "scripted"),
+        "model": meta.get("model")
+        or (plan_steps[0].get("model") if plan_steps else None)
+        or DEEPSEEK_MODEL_ID,
+        "thinking": meta.get("thinking")
+        or (plan_steps[0].get("thinking") if plan_steps else None)
+        or "disabled",
+        "calls": len(plan_steps),
+        "usage": usage_aggregate,
+        "plan_steps": plan_steps,
+    }
+    snapshot_fn = getattr(model_provider, "model_evidence_snapshot", None)
+    if callable(snapshot_fn):
+        snapshot = snapshot_fn()
+        if isinstance(snapshot, dict):
+            evidence.update(snapshot)
+            if not evidence.get("calls"):
+                evidence["calls"] = len(plan_steps)
+    elif model_meta:
+        for key, value in meta.items():
+            if key not in {"provider", "model", "thinking"} and key not in evidence:
+                evidence[key] = value
+    return evidence
 
 
 def _free_port() -> int:
@@ -204,14 +623,6 @@ def _clear_rate_limit_keys(redis_client: redis_package.Redis) -> None:
         redis_client.delete(*keys)
 
 
-def _clear_backend_tables(engine: Any) -> None:
-    with engine.begin() as connection:
-        connection.execute(delete(AuditEvent))
-        connection.execute(delete(Approval))
-        connection.execute(delete(Step))
-        connection.execute(delete(Run))
-
-
 def _reset_fixture(
     fixture_base_url: str, admin_headers: dict[str, str], chaos: list[str]
 ) -> None:
@@ -288,9 +699,17 @@ def run_scenario_once(
     backend_engine: Any,
     redis_client: redis_package.Redis,
     mode: str = "ci",
+    model_provider: Any = None,
+    model_mode: str | None = None,
+    model_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     deadline = started + float(scenario.timeout_seconds)
+    runtime_scenario = any(
+        isinstance(action, (AgentRunAction, AgentResumeAction))
+        for action in scenario.actions
+    )
+    resolved_model_mode = model_mode or ("deepseek" if mode == "real" else "scripted")
 
     def check_timeout() -> None:
         if time.monotonic() > deadline:
@@ -299,6 +718,11 @@ def run_scenario_once(
             )
 
     action_results: dict[str, dict[str, Any]] = {}
+    runtime_bodies: list[dict[str, Any]] = []
+    runtime_evidence: dict[str, Any] | None = None
+    tokens: int | None = None
+    cost_cny: float | None = None
+    tool_calls: int | None = None
     run_id: str | None = None
     approval_id: str | None = None
     order_id: str | None = None
@@ -361,6 +785,73 @@ def run_scenario_once(
                 error_obj = _as_dict(body_dict.get("error"))
                 if run_id is None and isinstance(error_obj.get("run_id"), str):
                     run_id = error_obj["run_id"]
+            elif isinstance(action, AgentRunAction):
+                agent_payload: dict[str, Any] = {"task": action.task or scenario.prompt}
+                if action.shipping is not None:
+                    agent_payload["shipping"] = action.shipping.model_dump()
+                if action.invoice is not None:
+                    agent_payload["invoice"] = action.invoice.model_dump()
+                if action.budget is not None:
+                    agent_payload["budget"] = action.budget.model_dump(exclude_none=True)
+                response = client.post(
+                    "/api/agent/runs",
+                    json=agent_payload,
+                    headers={"X-Demo-User": action.actor},
+                )
+                body = _response_json(response)
+                action_results[action.id] = {
+                    "status_code": response.status_code,
+                    "body": body,
+                }
+                body_dict = _as_dict(body)
+                runtime_bodies.append(body_dict)
+                if isinstance(body_dict.get("run_id"), str):
+                    run_id = body_dict["run_id"]
+                if isinstance(body_dict.get("approval_id"), str):
+                    approval_id = body_dict["approval_id"]
+                draft = _as_dict(body_dict.get("draft"))
+                if isinstance(draft.get("idempotency_key"), str):
+                    idempotency_key = draft["idempotency_key"]
+                state = {
+                    "run_id": run_id,
+                    "approval_id": approval_id,
+                    "order_id": order_id,
+                    "idempotency_key": idempotency_key,
+                }
+                _extract_run_refs(body, state)
+                run_id = state["run_id"]
+                error_obj = _as_dict(body_dict.get("error"))
+                if run_id is None and isinstance(error_obj.get("run_id"), str):
+                    run_id = error_obj["run_id"]
+            elif isinstance(action, AgentResumeAction):
+                if run_id is None:
+                    action_results[action.id] = {"status_code": None, "body": None}
+                else:
+                    resume_payload: dict[str, Any] = {}
+                    if action.budget is not None:
+                        resume_payload["budget"] = action.budget.model_dump(exclude_none=True)
+                    response = client.post(
+                        f"/api/agent/runs/{run_id}/resume",
+                        json=resume_payload,
+                        headers={"X-Demo-User": action.actor},
+                    )
+                    body = _response_json(response)
+                    action_results[action.id] = {
+                        "status_code": response.status_code,
+                        "body": body,
+                    }
+                    body_dict = _as_dict(body)
+                    runtime_bodies.append(body_dict)
+                    if isinstance(body_dict.get("run_id"), str):
+                        run_id = body_dict["run_id"]
+                    if isinstance(body_dict.get("approval_id"), str):
+                        approval_id = body_dict["approval_id"]
+                    draft = _as_dict(body_dict.get("draft"))
+                    if isinstance(draft.get("idempotency_key"), str):
+                        idempotency_key = draft["idempotency_key"]
+                    error_obj = _as_dict(body_dict.get("error"))
+                    if run_id is None and isinstance(error_obj.get("run_id"), str):
+                        run_id = error_obj["run_id"]
             elif isinstance(action, ApproveAction):
                 if approval_id is None:
                     action_results[action.id] = {"status_code": None, "body": None}
@@ -493,6 +984,75 @@ def run_scenario_once(
                     for row in rows
                 ]
 
+        raw_steps = detail.get("steps")
+        step_summaries = _summarize_steps(raw_steps if isinstance(raw_steps, list) else [])
+        if runtime_scenario:
+            def latest_runtime_field(key: str, *, non_none: bool = False) -> Any:
+                for runtime_body in reversed(runtime_bodies):
+                    if key not in runtime_body:
+                        continue
+                    value = runtime_body[key]
+                    if non_none and value is None:
+                        continue
+                    return value
+                return None
+
+            runtime_usage = latest_runtime_field("usage", non_none=True)
+            runtime_window_usage = latest_runtime_field("window_usage", non_none=True)
+            runtime_resume_count = latest_runtime_field("resume_count", non_none=True)
+            runtime_pause_reason = latest_runtime_field("budget_pause_reason", non_none=True)
+            runtime_recommendation = latest_runtime_field("recommendation", non_none=True)
+            runtime_draft = latest_runtime_field("draft", non_none=True)
+            runtime_error = latest_runtime_field("error")
+            if not isinstance(runtime_draft, dict):
+                runtime_draft = _as_dict(run_obj.get("draft")) or None
+            browser_sessions: list[str] = []
+            for step_summary in step_summaries:
+                if (
+                    step_summary.get("node") != "observe"
+                    or step_summary.get("action") != "observe_fixture"
+                ):
+                    continue
+                session_id = step_summary.get("browser_session_id")
+                if isinstance(session_id, str) and session_id and session_id not in browser_sessions:
+                    browser_sessions.append(session_id)
+            checkpoint_counts = _checkpoint_counts(backend_engine, run_id)
+            model_evidence = _build_model_evidence(
+                model_mode=resolved_model_mode,
+                model_meta=model_meta,
+                model_provider=model_provider,
+                step_summaries=step_summaries,
+            )
+            runtime_evidence = {
+                "steps": step_summaries,
+                "browser_sessions": browser_sessions,
+                "checkpoints": checkpoint_counts["checkpoints"],
+                "checkpoint_counts": checkpoint_counts,
+                "usage": runtime_usage if isinstance(runtime_usage, dict) else None,
+                "window_usage": (
+                    runtime_window_usage if isinstance(runtime_window_usage, dict) else None
+                ),
+                "resume_count": (
+                    runtime_resume_count
+                    if isinstance(runtime_resume_count, int)
+                    and not isinstance(runtime_resume_count, bool)
+                    else None
+                ),
+                "budget_pause_reason": (
+                    runtime_pause_reason if isinstance(runtime_pause_reason, str) else None
+                ),
+                "recommendation": _safe_recommendation(runtime_recommendation),
+                "draft": _safe_draft(runtime_draft),
+                "order": _safe_order(order_obj),
+                "approval": _safe_approval(approval_obj),
+                "error": _safe_error(runtime_error),
+                "model": model_evidence,
+            }
+            usage_fields = _usage_report_fields(runtime_scenario, runtime_usage)
+            tokens = usage_fields["tokens"]
+            cost_cny = usage_fields["cost_cny"]
+            tool_calls = usage_fields["tool_calls"]
+
         evidence = {
             "actions": action_results,
             "run": {
@@ -506,6 +1066,7 @@ def run_scenario_once(
             },
             "fixture_audit": {"items": fixture_items, "chain": fixture_chain},
             "backend_audit": {"items": backend_items, "chain": backend_chain},
+            "runtime": runtime_evidence,
         }
         check_results, invariant_results, assertions_passed = (
             evaluate_scenario_assertions(scenario, evidence)
@@ -534,6 +1095,7 @@ def run_scenario_once(
         ],
         "fixture_audit_chain": fixture_chain,
         "backend_audit_chain": backend_chain,
+        "runtime": runtime_evidence,
     }
     return {
         "scenario_id": scenario.id,
@@ -554,9 +1116,10 @@ def run_scenario_once(
         "invariant_results": invariant_results,
         "check_results": check_results,
         "evidence": evidence_payload,
-        "tokens": None,
-        "cost_cny": None,
-        "tool_calls": None,
+        "runtime": runtime_evidence,
+        "tokens": tokens,
+        "cost_cny": cost_cny,
+        "tool_calls": tool_calls,
         "error": error_message,
     }
 
@@ -575,25 +1138,46 @@ def run_ci_evaluation(
     report_dir: Path,
     gate: GateConfig,
     mode: str = "ci",
+    real_transport: httpx.BaseTransport | None = None,
+    model_provider_override: ModelProvider | None = None,
 ) -> tuple[dict[str, Any], bool, Path, Path]:
     if repeat < 1:
         raise CiEnvironmentError("--repeat must be >= 1")
     if not scenarios:
         raise CiEnvironmentError("no scenarios selected")
+    if mode not in {"ci", "real"}:
+        raise CiEnvironmentError(f"unsupported eval mode: {mode}")
+
+    real_settings: BackendSettings | None = None
+    real_api_key = ""
+    sensitive_values: list[str] = []
+    if mode == "real":
+        try:
+            real_settings = load_real_settings()
+        except Exception as exc:
+            raise CiEnvironmentError(
+                f"real-mode settings could not be loaded ({type(exc).__name__})"
+            ) from exc
+        real_api_key = real_settings.deepseek_api_key.strip()
+        if not real_api_key:
+            raise CiEnvironmentError(
+                "DEEPSEEK_API_KEY must be set (environment or .env) for --mode real"
+            )
+        sensitive_values.append(real_api_key)
 
     backend_db_url = (
         os.environ.get("EVAL_DATABASE_URL") or os.environ.get("TEST_DATABASE_URL") or ""
     ).strip()
     if not backend_db_url:
         raise CiEnvironmentError(
-            "EVAL_DATABASE_URL (or TEST_DATABASE_URL) must be set for --mode ci"
+            f"EVAL_DATABASE_URL (or TEST_DATABASE_URL) must be set for --mode {mode}"
         )
     redis_url = (
         os.environ.get("EVAL_REDIS_URL") or os.environ.get("TEST_REDIS_URL") or ""
     ).strip()
     if not redis_url:
         raise CiEnvironmentError(
-            "EVAL_REDIS_URL (or TEST_REDIS_URL) must be set for --mode ci"
+            f"EVAL_REDIS_URL (or TEST_REDIS_URL) must be set for --mode {mode}"
         )
 
     fixture_db_env = os.environ.get("TEST_FIXTURE_DATABASE_URL", "").strip()
@@ -615,12 +1199,46 @@ def run_ci_evaluation(
 
     approval_secret = _generate_token()
     admin_token = _generate_token()
-    sensitive_values: list[str] = [approval_secret, admin_token]
+    sensitive_values = [approval_secret, admin_token, *sensitive_values]
     for raw_url in (backend_db_url, fixture_db_url, redis_url):
         sensitive_values.extend(_connection_secrets(raw_url))
 
+    model_mode = "deepseek" if mode == "real" else "scripted"
+    if mode == "real" and real_settings is not None:
+        real_thinking = real_settings.deepseek_thinking.strip().lower()
+        model_info: dict[str, Any] = {
+            "provider": "deepseek",
+            "model": real_settings.deepseek_model,
+            "thinking": real_thinking,
+            "base_url": sanitize_connection_url(real_settings.deepseek_base_url),
+            "timeout_seconds": real_settings.deepseek_timeout_seconds,
+            "max_retries": real_settings.deepseek_max_retries,
+            "pricing_configured": bool(
+                real_settings.deepseek_input_price_cny_per_million
+                or real_settings.deepseek_output_price_cny_per_million
+            ),
+        }
+        runner_name = "deepseek_acceptance"
+    else:
+        real_thinking = "disabled"
+        model_info = {
+            "provider": "scripted",
+            "model": DEEPSEEK_MODEL_ID,
+            "thinking": "disabled",
+            "network_access": False,
+        }
+        runner_name = "scripted_slice"
+
     environment: dict[str, Any] = {
-        "runner": "scripted_slice",
+        "runner": runner_name,
+        "model_mode": model_mode,
+        "model": model_info,
+        "runtime_stack": {
+            "runtime": "langgraph",
+            "browser": "playwright_chromium_headless",
+            "checkpointer": "langgraph_checkpoint_mysql",
+        },
+        "gate_scope": "acceptance_subset" if mode == "real" else "full",
         "backend_database": sanitize_connection_url(backend_db_url),
         "fixture_database": fixture_display,
         "fixture_database_kind": fixture_db_kind,
@@ -631,15 +1249,34 @@ def run_ci_evaluation(
     }
 
     redis_client: redis_package.Redis | None = None
+    real_provider: ModelProvider | None = None
+    owns_real_provider = False
+    provider_slot = _ScriptedProviderSlot() if mode == "ci" else None
     try:
+        if mode == "real":
+            assert real_settings is not None
+            if model_provider_override is not None:
+                real_provider = model_provider_override
+            else:
+                try:
+                    real_provider = build_real_model_provider(
+                        real_settings, transport=real_transport
+                    )
+                    owns_real_provider = True
+                except Exception as exc:
+                    detail = scrub_text(f"{type(exc).__name__}: {exc}", sensitive_values)
+                    raise CiEnvironmentError(
+                        f"real model provider configuration failed: {detail}"
+                    ) from exc
         _verify_database_connection(backend_db_url, "backend", sensitive_values)
         _run_alembic_upgrade(backend_db_url, sensitive_values)
         _verify_database_connection(fixture_db_url, "fixture", sensitive_values)
         redis_client = _connect_redis(redis_url, sensitive_values)
 
         with _running_fixture_app(fixture_db_url, approval_secret, admin_token) as fixture_runtime:
-            settings = BackendSettings(
-                app_env="ci",
+            backend_settings = BackendSettings(
+                _env_file=None,  # type: ignore[call-arg]
+                app_env=mode,
                 database_url=backend_db_url,
                 redis_url=redis_url,
                 fixture_base_url=fixture_runtime.base_url,
@@ -647,9 +1284,25 @@ def run_ci_evaluation(
                 fixture_timeout_seconds=5.0,
                 approval_signing_secret=approval_secret,
                 approval_timeout_seconds=600,
+                # Provider is always injected explicitly; never let the factory
+                # construct a real DeepSeek client from a local .env key.
+                deepseek_api_key="",
+                deepseek_model=(
+                    real_settings.deepseek_model
+                    if real_settings is not None
+                    else DEEPSEEK_MODEL_ID
+                ),
+                deepseek_thinking=real_thinking,
             )
+            backend_model_provider: Any = (
+                provider_slot if mode == "ci" else real_provider
+            )
+            if backend_model_provider is None:
+                raise CiEnvironmentError("model provider was not configured")
             try:
-                app = create_backend_app(settings)
+                app = create_backend_app(
+                    backend_settings, model_provider=backend_model_provider
+                )
             except Exception as exc:
                 detail = scrub_text(f"{type(exc).__name__}: {exc}", sensitive_values)
                 raise CiEnvironmentError(f"backend app startup failed: {detail}") from exc
@@ -665,6 +1318,29 @@ def run_ci_evaluation(
                     )
                 for repeat_index in range(1, repeat + 1):
                     for scenario in scenarios:
+                        if mode == "ci":
+                            assert provider_slot is not None
+                            scripted_provider, scripted_count = build_ci_scripted_provider(
+                                scenario
+                            )
+                            provider_slot.reset(
+                                scripted_provider, responses_scripted=scripted_count
+                            )
+                            scenario_model_meta: dict[str, Any] = {
+                                "provider": "scripted",
+                                "model": provider_slot.model,
+                                "thinking": provider_slot.thinking,
+                            }
+                        else:
+                            scenario_model_meta = {
+                                "provider": "deepseek",
+                                "model": (
+                                    real_settings.deepseek_model
+                                    if real_settings is not None
+                                    else DEEPSEEK_MODEL_ID
+                                ),
+                                "thinking": real_thinking,
+                            }
                         runs.append(
                             run_scenario_once(
                                 scenario,
@@ -676,6 +1352,9 @@ def run_ci_evaluation(
                                 backend_engine=app.state.engine,
                                 redis_client=redis_client,
                                 mode=mode,
+                                model_provider=backend_model_provider,
+                                model_mode=model_mode,
+                                model_meta=scenario_model_meta,
                             )
                         )
                 post_fixture = httpx.get(
@@ -692,6 +1371,8 @@ def run_ci_evaluation(
                     "backend": "ok",
                 }
     finally:
+        if owns_real_provider and isinstance(real_provider, DeepSeekProvider):
+            real_provider.close()
         if redis_client is not None:
             redis_client.close()
         if temp_fixture_dir is not None:
@@ -701,6 +1382,8 @@ def run_ci_evaluation(
     # them from the whole report would corrupt sanitized URLs whose database names
     # happen to share the placeholder username/password text.
     report_scrub_values = [approval_secret, admin_token]
+    if real_api_key:
+        report_scrub_values.append(real_api_key)
     for run in runs:
         error_text = run.get("error")
         if isinstance(error_text, str) and error_text:
@@ -714,7 +1397,7 @@ def run_ci_evaluation(
         environment=environment,
         fragile_scenarios=[scenario.id for scenario in scenarios if scenario.fragile],
     )
-    gate_passed, _violations = attach_ci_gate(report, gate)
+    gate_passed, _violations = attach_gate(report, gate)
     scrubbed = scrub_value(report, report_scrub_values)
     if not isinstance(scrubbed, dict):
         raise CiEnvironmentError("report sanitization produced an invalid payload")

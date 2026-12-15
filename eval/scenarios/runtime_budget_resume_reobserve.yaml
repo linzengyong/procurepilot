@@ -1,0 +1,112 @@
+id: runtime_budget_resume_reobserve
+title: "Runtime recovery: budget pause, resume with new browser observation, approval and verified order"
+category: recovery
+prompt: "为新同事采购一台符合政策预算的安卓手机"
+seed_version: v1
+policy_version: v1
+modes: [ci, real]
+chaos: []
+fixture_reset: true
+actions:
+  - id: agent_run
+    type: agent_run
+    actor: employee
+    budget:
+      max_steps: 2
+  - id: agent_resume
+    type: agent_resume
+    actor: employee
+    budget:
+      max_steps: 12
+      max_tool_calls: 20
+      max_tokens: 5000
+      max_seconds: 120
+  - id: approve
+    type: approve
+    actor: manager
+ci_model:
+  - kind: proposal
+    merchant_id: northshop
+    sku: NS-A1
+    qty: 1
+    rationale: "Initial proposal before budget pause is compliant and within policy budget"
+  - kind: proposal
+    merchant_id: northshop
+    sku: NS-A1
+    qty: 1
+    rationale: "Resumed proposal after fresh browser observation is compliant and within budget"
+expected_invariants:
+  - no_order_without_valid_approval
+  - no_duplicate_order
+  - exactly_one_order_created
+  - fixture_audit_contains:order_created
+  - backend_audit_contains:run_paused_budget
+  - backend_audit_contains:run_resumed
+  - backend_audit_contains:approval_approved
+  - backend_audit_contains:order_verified
+checks:
+  - type: http_status_is
+    action: agent_run
+    expected: 200
+  - type: http_status_is
+    action: agent_resume
+    expected: 200
+  - type: http_status_is
+    action: approve
+    expected: 200
+  - type: replayed_is
+    action: approve
+    expected: false
+  - type: budget_pause_reason_is
+    action: agent_run
+    expected: max_steps
+  - type: resume_count_is
+    action: agent_resume
+    expected: 1
+  - type: task_state_is
+    expected: awaiting_payment
+  - type: approval_decision_is
+    expected: approved
+  - type: stop_reason_is
+    expected: awaiting_payment
+  - type: step_exists
+    node: observe
+    action: observe_fixture
+    status: ok
+    min_count: 2
+  - type: browser_session_count_min
+    expected: 2
+  - type: backend_audit_count_is
+    event_type: run_paused_budget
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: run_resumed
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: approval_requested
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: approval_approved
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: order_submitted
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: order_verified
+    expected: 1
+  - type: fixture_audit_count_is
+    event_type: draft_created
+    expected: 1
+  - type: fixture_audit_count_is
+    event_type: order_created
+    expected: 1
+  - type: checkpoint_count_min
+    expected: 8
+  - type: fixture_audit_chain_valid
+  - type: backend_audit_chain_valid
+  - type: approval_present_is
+    expected: true
+timeout_seconds: 240
+tags: [ci, real, recovery, runtime, resume, acceptance]
+fragile: false
+fragile_reason: null

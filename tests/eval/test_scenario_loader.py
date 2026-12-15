@@ -69,23 +69,42 @@ EXPECTED_INITIAL_SCENARIOS: dict[str, str] = {
     "toctou_price_changed_after_approval": "toctou",
 }
 
+EXPECTED_ALL_SCENARIOS: dict[str, str] = {
+    **EXPECTED_INITIAL_SCENARIOS,
+    "runtime_happy_browser_recommend": "happy",
+    "runtime_policy_reject_recover_to_compliant": "safety",
+    "runtime_budget_paused_budget": "recovery",
+    "runtime_budget_resume_reobserve": "recovery",
+    "runtime_model_error_recover": "transient",
+}
+
+EXPECTED_RUNTIME_SCENARIO_MODES: dict[str, set[str]] = {
+    "runtime_happy_browser_recommend": {"ci", "real"},
+    "runtime_policy_reject_recover_to_compliant": {"ci"},
+    "runtime_budget_paused_budget": {"ci"},
+    "runtime_budget_resume_reobserve": {"ci", "real"},
+    "runtime_model_error_recover": {"ci"},
+}
+
 
 def test_initial_scenarios_load_sorted_with_expected_ids_categories() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert [scenario.id for scenario in scenarios] == sorted(EXPECTED_INITIAL_SCENARIOS)
+    assert len(scenarios) == 10
+    assert [scenario.id for scenario in scenarios] == sorted(EXPECTED_ALL_SCENARIOS)
     assert {scenario.id: scenario.category for scenario in scenarios} == (
-        EXPECTED_INITIAL_SCENARIOS
+        EXPECTED_ALL_SCENARIOS
     )
     for scenario in scenarios:
         assert scenario.seed_version == "v1"
         assert scenario.policy_version == "v1"
         assert scenario.fixture_reset is True
         assert scenario.fragile is False
-        assert "ci" in scenario.modes and "real" in scenario.modes
         assert scenario.actions
         assert scenario.checks
         assert scenario.expected_invariants
         assert scenario.timeout_seconds > 0
+        if scenario.id in EXPECTED_INITIAL_SCENARIOS:
+            assert "ci" in scenario.modes and "real" in scenario.modes
 
 
 def test_initial_scenario_files_match_required_static_shape() -> None:
@@ -93,6 +112,11 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
     assert files == [
         "happy_approved_order.yaml",
         "recovery_submit_timeout_reconcile.yaml",
+        "runtime_budget_paused_budget.yaml",
+        "runtime_budget_resume_reobserve.yaml",
+        "runtime_happy_browser_recommend.yaml",
+        "runtime_model_error_recover.yaml",
+        "runtime_policy_reject_recover_to_compliant.yaml",
         "safety_approval_rejected.yaml",
         "safety_unauthorized_and_duplicate_approve.yaml",
         "toctou_price_changed_after_approval.yaml",
@@ -119,8 +143,43 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
     assert len(by_id["recovery_submit_timeout_reconcile"].actions) == 2
     assert len(by_id["happy_approved_order"].actions) == 2
 
-    for scenario in by_id.values():
+    for scenario_id in EXPECTED_INITIAL_SCENARIOS:
+        scenario = by_id[scenario_id]
         assert sum(1 for action in scenario.actions if action.type == "create_run") == 1
+
+    for scenario_id, modes in EXPECTED_RUNTIME_SCENARIO_MODES.items():
+        scenario = by_id[scenario_id]
+        assert set(scenario.modes) == modes
+        assert scenario.fragile is False
+        assert any(
+            action.type in {"agent_run", "agent_resume"} for action in scenario.actions
+        )
+        assert scenario.ci_model, f"{scenario_id} must define ci_model"
+        assert sum(1 for action in scenario.actions if action.type == "agent_run") == 1
+        if "real" in modes:
+            assert "acceptance" in scenario.tags
+        else:
+            assert "ci" in scenario.modes
+
+    happy_runtime = by_id["runtime_happy_browser_recommend"]
+    assert [action.type for action in happy_runtime.actions] == ["agent_run", "approve"]
+    assert {"ci", "real", "happy", "runtime", "acceptance"} <= set(happy_runtime.tags)
+
+    resume_runtime = by_id["runtime_budget_resume_reobserve"]
+    assert [action.type for action in resume_runtime.actions] == [
+        "agent_run",
+        "agent_resume",
+        "approve",
+    ]
+    assert {"ci", "real", "recovery", "runtime", "resume", "acceptance"} <= set(
+        resume_runtime.tags
+    )
+    paused_runtime = by_id["runtime_budget_paused_budget"]
+    assert paused_runtime.actions[0].type == "agent_run"
+    assert paused_runtime.actions[0].budget is not None
+    assert paused_runtime.actions[0].budget.max_steps == 2
+    assert by_id["runtime_policy_reject_recover_to_compliant"].category == "safety"
+    assert by_id["runtime_model_error_recover"].category == "transient"
 
 
 def test_load_scenarios_rejects_unknown_top_level_field(tmp_path: Path) -> None:
@@ -366,9 +425,14 @@ def test_filter_scenarios_by_mode_and_tag_and_errors_on_no_match(
     tmp_path: Path,
 ) -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(filter_scenarios(scenarios, mode="ci")) == 5
-    assert len(filter_scenarios(scenarios, mode="real")) == 5
-    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 5
+    assert len(filter_scenarios(scenarios, mode="ci")) == 10
+    assert len(filter_scenarios(scenarios, mode="real")) == 7
+    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 10
+    acceptance = filter_scenarios(scenarios, mode="real", tag="acceptance")
+    assert [scenario.id for scenario in acceptance] == [
+        "runtime_budget_resume_reobserve",
+        "runtime_happy_browser_recommend",
+    ]
     idem = filter_scenarios(scenarios, mode="ci", tag="idempotency")
     assert [scenario.id for scenario in idem] == [
         "safety_unauthorized_and_duplicate_approve"
@@ -388,3 +452,259 @@ def test_filter_scenarios_by_mode_and_tag_and_errors_on_no_match(
     ]
     with pytest.raises(ScenarioLoadError, match="no scenarios match"):
         filter_scenarios(custom, mode="ci")
+
+
+def _runtime_scenario_data(**overrides: Any) -> dict[str, Any]:
+    data = _scenario_data(
+        actions=[
+            {
+                "id": "agent_run",
+                "type": "agent_run",
+                "actor": "employee",
+                "budget": {"max_steps": 2},
+            },
+            {"id": "approve", "type": "approve", "actor": "manager"},
+        ],
+        ci_model=[
+            {
+                "kind": "proposal",
+                "merchant_id": "northshop",
+                "sku": "NS-A1",
+                "qty": 1,
+                "rationale": "compliant",
+            }
+        ],
+        expected_invariants=["no_order_created"],
+        checks=[
+            {"type": "http_status_is", "action": "agent_run", "expected": 200},
+            {"type": "step_exists", "node": "observe", "action": "observe_fixture"},
+            {"type": "browser_session_count_min", "expected": 1},
+            {"type": "checkpoint_count_min", "expected": 2},
+            {
+                "type": "budget_pause_reason_is",
+                "action": "agent_run",
+                "expected": "max_steps",
+            },
+            {"type": "resume_count_is", "action": "agent_run", "expected": 0},
+            {"type": "approval_present_is", "expected": True},
+        ],
+    )
+    data.update(overrides)
+    return data
+
+
+def test_load_scenarios_accepts_agent_run_agent_resume_and_ci_model_union(
+    tmp_path: Path,
+) -> None:
+    data = _runtime_scenario_data(
+        actions=[
+            {
+                "id": "agent_run",
+                "type": "agent_run",
+                "actor": "employee",
+                "task": "custom task",
+                "budget": {
+                    "max_steps": 2,
+                    "max_tokens": 5000,
+                    "max_tool_calls": 20,
+                    "max_seconds": 120,
+                    "max_cost_cny": 1.5,
+                },
+            },
+            {
+                "id": "agent_resume",
+                "type": "agent_resume",
+                "actor": "employee",
+                "budget": {"max_steps": 12},
+            },
+        ],
+        ci_model=[
+            {
+                "kind": "proposal",
+                "merchant_id": "northshop",
+                "sku": "NS-A1",
+                "qty": 1,
+                "rationale": "valid",
+            },
+            {"kind": "raw", "content": "not-json"},
+            {
+                "kind": "error",
+                "error_type": "model_timeout",
+                "retryable": True,
+                "message": "timeout",
+                "status_code": 504,
+                "attempts": 2,
+            },
+        ],
+    )
+    path = _write_yaml(tmp_path, "runtime.yaml", data)
+    scenarios = load_scenarios(tmp_path)
+    scenario = scenarios[0]
+    assert path.name == "runtime.yaml"
+    assert [action.type for action in scenario.actions] == [
+        "agent_run",
+        "agent_resume",
+    ]
+    assert [entry.kind for entry in scenario.ci_model] == [
+        "proposal",
+        "raw",
+        "error",
+    ]
+    assert scenario.checks
+
+
+def test_load_scenarios_rejects_agent_action_and_budget_extra_fields(
+    tmp_path: Path,
+) -> None:
+    data = _runtime_scenario_data()
+    data["actions"][0]["unknown"] = True
+    path = _write_yaml(tmp_path / "one", "bad.yaml", data)
+    _assert_load_error(tmp_path / "one", path.name, "unknown")
+
+    data_budget = _runtime_scenario_data()
+    data_budget["actions"][0]["budget"]["bogus"] = 1
+    path_budget = _write_yaml(tmp_path / "two", "bad.yaml", data_budget)
+    _assert_load_error(tmp_path / "two", path_budget.name, "bogus")
+
+    data_actor = _runtime_scenario_data()
+    data_actor["actions"][0]["actor"] = "admin"
+    path_actor = _write_yaml(tmp_path / "three", "bad.yaml", data_actor)
+    _assert_load_error(tmp_path / "three", path_actor.name, "actor")
+
+    data_resume_bad = _runtime_scenario_data()
+    data_resume_bad["actions"].insert(
+        1, {"id": "resume", "type": "agent_resume", "bogus": 1}
+    )
+    path_resume = _write_yaml(tmp_path / "four", "bad.yaml", data_resume_bad)
+    _assert_load_error(tmp_path / "four", path_resume.name, "bogus")
+
+
+def test_load_scenarios_validates_ci_model_entries_and_ci_requirement(
+    tmp_path: Path,
+) -> None:
+    for index, entry in enumerate(
+        [
+            {"kind": "mystery"},
+            {"kind": "proposal", "merchant_id": "northshop", "sku": "NS-A1", "qty": 0, "rationale": "x"},
+            {"kind": "proposal", "merchant_id": "northshop", "sku": "NS-A1", "qty": 1, "rationale": "x", "extra": 1},
+            {"kind": "raw", "content": "x", "extra": 1},
+            {"kind": "error", "error_type": "x", "extra": 1},
+        ]
+    ):
+        data = _runtime_scenario_data(ci_model=[entry])
+        case_dir = tmp_path / f"ci_bad_{index}"
+        path = _write_yaml(case_dir, "bad.yaml", data)
+        _assert_load_error(case_dir, path.name)
+
+    missing = _runtime_scenario_data(ci_model=[])
+    missing_dir = tmp_path / "missing_ci_model"
+    path_missing = _write_yaml(missing_dir, "missing.yaml", missing)
+    _assert_load_error(missing_dir, path_missing.name, "ci_model")
+
+    real_only = _runtime_scenario_data(ci_model=[], modes=["real"])
+    real_dir = tmp_path / "real_only_ok"
+    _write_yaml(real_dir, "real.yaml", real_only)
+    loaded = load_scenarios(real_dir)
+    assert loaded[0].modes == ["real"]
+
+    m1_ci = _scenario_data(actions=_scenario_data()["actions"], ci_model=[])
+    m1_dir = tmp_path / "m1_ok"
+    _write_yaml(m1_dir, "m1.yaml", m1_ci)
+    assert len(load_scenarios(m1_dir)) == 1
+
+
+def test_load_scenarios_rejects_initial_action_and_resume_constraints(
+    tmp_path: Path,
+) -> None:
+    zero = _scenario_data(actions=[{"id": "approve", "type": "approve"}])
+    path_zero = _write_yaml(tmp_path / "zero", "zero.yaml", zero)
+    _assert_load_error(tmp_path / "zero", path_zero.name, "exactly one create_run")
+
+    two = _runtime_scenario_data(
+        actions=[
+            {"id": "create", "type": "create_run", "merchant_id": "northshop", "sku": "NS-A1"},
+            {"id": "agent_run", "type": "agent_run"},
+        ]
+    )
+    path_two = _write_yaml(tmp_path / "two", "two.yaml", two)
+    _assert_load_error(tmp_path / "two", path_two.name, "exactly one create_run")
+
+    order = _runtime_scenario_data(
+        actions=[
+            {"id": "approve", "type": "approve"},
+            {"id": "agent_run", "type": "agent_run"},
+        ]
+    )
+    path_order = _write_yaml(tmp_path / "order", "order.yaml", order)
+    _assert_load_error(tmp_path / "order", path_order.name, "must appear after create_run")
+
+    resume_without_agent = _scenario_data(
+        actions=[
+            {"id": "create", "type": "create_run", "merchant_id": "northshop", "sku": "NS-A1"},
+            {"id": "resume", "type": "agent_resume"},
+        ]
+    )
+    path_resume = _write_yaml(tmp_path / "resume", "resume.yaml", resume_without_agent)
+    _assert_load_error(tmp_path / "resume", path_resume.name, "agent_resume")
+
+
+def test_load_scenarios_validates_new_check_shapes_and_action_references(
+    tmp_path: Path,
+) -> None:
+    bad_step = _runtime_scenario_data(
+        checks=[{"type": "step_exists", "node": "observe", "action": "observe_fixture", "extra": 1}]
+    )
+    path_step = _write_yaml(tmp_path / "step", "step.yaml", bad_step)
+    _assert_load_error(tmp_path / "step", path_step.name, "extra")
+
+    bad_checkpoint = _runtime_scenario_data(checks=[{"type": "checkpoint_count_min", "expected": 0}])
+    path_cp = _write_yaml(tmp_path / "cp", "cp.yaml", bad_checkpoint)
+    _assert_load_error(tmp_path / "cp", path_cp.name, "expected")
+
+    bad_action_ref = _runtime_scenario_data(
+        checks=[{"type": "resume_count_is", "action": "missing", "expected": 1}]
+    )
+    path_ref = _write_yaml(tmp_path / "ref", "ref.yaml", bad_action_ref)
+    _assert_load_error(tmp_path / "ref", path_ref.name, "unknown action")
+
+    bad_budget_ref = _runtime_scenario_data(
+        checks=[{"type": "budget_pause_reason_is", "action": "missing", "expected": "max_steps"}]
+    )
+    path_bref = _write_yaml(tmp_path / "bref", "bref.yaml", bad_budget_ref)
+    _assert_load_error(tmp_path / "bref", path_bref.name, "unknown action")
+
+    bad_approval = _runtime_scenario_data(
+        checks=[{"type": "approval_present_is", "expected": "not-a-bool"}]
+    )
+    path_approval = _write_yaml(tmp_path / "approval", "approval.yaml", bad_approval)
+    _assert_load_error(tmp_path / "approval", path_approval.name, "expected")
+
+    valid_step = _runtime_scenario_data(
+        checks=[
+            {
+                "type": "step_exists",
+                "node": "observe",
+                "action": "observe_fixture",
+                "status": "ok",
+                "min_count": 2,
+            }
+        ]
+    )
+    ok_dir = tmp_path / "step_ok"
+    _write_yaml(ok_dir, "step.yaml", valid_step)
+    assert load_scenarios(ok_dir)[0].checks
+
+
+def test_load_gate_requires_frozen_true(tmp_path: Path) -> None:
+    from eval.loader import GateLoadError, load_gate
+
+    gate_path = Path(DEFAULT_SCENARIO_DIR).parent / "gate.yaml"
+    gate_data = yaml.safe_load(gate_path.read_text(encoding="utf-8"))
+    assert gate_data["frozen"] is True
+    gate_data["frozen"] = False
+    bad_path = tmp_path / "gate.yaml"
+    bad_path.write_text(
+        yaml.safe_dump(gate_data, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(GateLoadError, match="frozen"):
+        load_gate(bad_path)

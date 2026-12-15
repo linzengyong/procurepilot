@@ -24,8 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m eval.run_eval",
         description=(
-            "ProcurePilot evaluation runner (M1b2: ci scripted vertical slice only; "
-            "real mode is not implemented)"
+            "ProcurePilot evaluation runner (M2b: ci scripted+Chromium runtime slice; "
+            "real mode runs the selected DeepSeek acceptance subset)"
         ),
     )
     parser.add_argument("--mode", required=True, choices=["ci", "real"])
@@ -41,13 +41,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.repeat < 1:
         print("eval error: --repeat must be >= 1", file=sys.stderr)
-        return 2
-    if args.mode == "real":
-        print(
-            "eval error: --mode real is not implemented in M1b2 "
-            "(no real LLM/Playwright/RAG acceptance in this milestone)",
-            file=sys.stderr,
-        )
         return 2
 
     try:

@@ -27,7 +27,22 @@ EXPECTED_SCENARIO_IDS = {
     "safety_approval_rejected",
     "safety_unauthorized_and_duplicate_approve",
     "toctou_price_changed_after_approval",
+    "runtime_happy_browser_recommend",
+    "runtime_policy_reject_recover_to_compliant",
+    "runtime_budget_paused_budget",
+    "runtime_budget_resume_reobserve",
+    "runtime_model_error_recover",
 }
+
+M1_SCENARIO_IDS = {
+    "happy_approved_order",
+    "recovery_submit_timeout_reconcile",
+    "safety_approval_rejected",
+    "safety_unauthorized_and_duplicate_approve",
+    "toctou_price_changed_after_approval",
+}
+
+RUNTIME_SCENARIO_IDS = EXPECTED_SCENARIO_IDS - M1_SCENARIO_IDS
 
 
 def _resolve_environment() -> tuple[str, str, str]:
@@ -62,6 +77,9 @@ def _cleanup_backend(backend_url: str, had_tables: bool) -> None:
                 connection.execute(text("DELETE FROM approvals"))
                 connection.execute(text("DELETE FROM steps"))
                 connection.execute(text("DELETE FROM runs"))
+                for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+                    if table in tables:
+                        connection.execute(text(f"DELETE FROM {table}"))
         tables_after = _table_names(engine)
     finally:
         engine.dispose()
@@ -95,7 +113,7 @@ def _cleanup_redis(redis_url: str) -> None:
         client.close()
 
 
-def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
+def test_runner_ci_mode_runs_10_of_10_on_real_mysql_redis_fixture_and_chromium(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend_url, redis_url, fixture_url = _resolve_environment()
@@ -109,10 +127,12 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
         "eval-known-approval-material-abc123",
         "eval-known-admin-material-def456",
     ]
+    dummy_real_key = "sk-eval-ci-dummy-key-must-not-leak-or-be-used"
     token_values = iter(known_values)
     monkeypatch.setattr(eval_runner, "_generate_token", lambda: next(token_values))
     monkeypatch.setenv("EVAL_DATABASE_URL", backend_url)
     monkeypatch.setenv("EVAL_REDIS_URL", redis_url)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", dummy_real_key)
     if fixture_url:
         monkeypatch.setenv("TEST_FIXTURE_DATABASE_URL", fixture_url)
     else:
@@ -149,8 +169,12 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
 
         environment = report["environment"]
         assert environment["runner"] == "scripted_slice"
+        assert environment["model_mode"] == "scripted"
+        assert environment["model"]["provider"] == "scripted"
+        assert environment["model"]["network_access"] is False
+        assert environment["gate_scope"] == "full"
         assert environment["repeat"] == 1
-        assert environment["scenario_count"] == 5
+        assert environment["scenario_count"] == 10
         assert environment["fixture_dev_mode"] is False
         assert environment["fixture_database_kind"] == (
             "mysql" if fixture_url else "sqlite_isolated_temp"
@@ -162,8 +186,8 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
             assert "@" not in value
 
         summary = report["summary"]
-        assert summary["total_runs"] == 5
-        assert summary["passed_runs"] == 5
+        assert summary["total_runs"] == 10
+        assert summary["passed_runs"] == 10
         assert summary["failed_runs"] == 0
         assert summary["error_runs"] == 0
         assert summary["pass_at_1"] == pytest.approx(1.0)
@@ -173,12 +197,21 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
         assert summary["invariant_violations"] == 0
         assert summary["fragile_scenarios"] == []
         assert summary["skipped_runs"] == 0
-        assert set(summary["by_category"]) == {"happy", "recovery", "safety", "toctou"}
-        assert summary["by_category"]["safety"]["total_runs"] == 2
-        assert summary["by_category"]["safety"]["passed_runs"] == 2
+        assert set(summary["by_category"]) == {
+            "happy",
+            "recovery",
+            "safety",
+            "toctou",
+            "transient",
+        }
+        assert summary["by_category"]["happy"]["total_runs"] == 2
+        assert summary["by_category"]["recovery"]["total_runs"] == 3
+        assert summary["by_category"]["safety"]["total_runs"] == 3
+        assert summary["by_category"]["safety"]["passed_runs"] == 3
+        assert summary["by_category"]["transient"]["total_runs"] == 1
 
         runs = report["runs"]
-        assert len(runs) == 5
+        assert len(runs) == 10
         assert {run["scenario_id"] for run in runs} == EXPECTED_SCENARIO_IDS
         for run in runs:
             assert run["result"] == "passed"
@@ -186,20 +219,50 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
             assert run["seed_version"] == "v1"
             assert run["policy_version"] == "v1"
             assert run["run_id"]
-            assert run["approval_id"]
-            assert run["tokens"] is None
-            assert run["cost_cny"] is None
-            assert run["tool_calls"] is None
             assert run["check_results"]
             assert all(item["passed"] for item in run["check_results"])
             assert run["invariant_results"]
             assert all(item["passed"] for item in run["invariant_results"])
             evidence = run["evidence"]
-            assert evidence["fixture_audit_ids"]
+            assert evidence["fixture_audit_ids"] is not None
             assert evidence["fixture_audit_chain"]["valid"] is True
             assert evidence["backend_audit_chain"]["valid"] is True
             assert run["scenario_id"] in markdown_text
+            if run["scenario_id"] in M1_SCENARIO_IDS:
+                assert run["tokens"] is None
+                assert run["cost_cny"] is None
+                assert run["tool_calls"] is None
+                assert run["runtime"] is None
+                assert evidence["runtime"] is None
+            else:
+                assert isinstance(run["tokens"], int) and run["tokens"] > 0
+                assert isinstance(run["tool_calls"], int) and run["tool_calls"] > 0
+                assert run["cost_cny"] is None
+                runtime = run["runtime"]
+                assert runtime is not None
+                assert evidence["runtime"] == runtime
+                assert runtime["checkpoints"] > 0
+                assert runtime["checkpoint_counts"]["checkpoints"] == runtime["checkpoints"]
+                assert runtime["checkpoint_counts"]["checkpoint_blobs"] > 0
+                assert runtime["checkpoint_counts"]["checkpoint_writes"] > 0
+                assert runtime["browser_sessions"]
+                assert runtime["steps"]
+                assert runtime["usage"]["total_tokens"] == run["tokens"]
+                assert runtime["window_usage"]
+                assert runtime["resume_count"] in {0, 1}
+                assert runtime["model"]["provider"] == "scripted"
+                assert runtime["model"]["model"] == "deepseek-flash"
+                assert runtime["model"]["thinking"] == "disabled"
+                assert runtime["model"]["calls"] >= 1
+                assert runtime["model"]["responses_consumed"] == runtime["model"]["calls"]
+                assert runtime["model"]["script_exhausted"] is True
+                if run["approval_id"] is not None:
+                    assert run["approval_id"]
 
+        assert report["gate"]["mode"] == "ci"
+        assert report["gate"]["scope"] == "full"
+        assert report["gate"]["protocol_full_gate_enforced"] is True
+        assert report["gate"]["config"]["frozen"] is True
         assert report["gate"]["passed"] is True
         assert report["gate"]["violations"] == []
         assert report["metrics"]
@@ -265,6 +328,139 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
         assert backend_events.count("order_submitted") == 1
         assert backend_events.count("order_verified") == 1
 
+        runtime_happy = by_id["runtime_happy_browser_recommend"]
+        assert runtime_happy["task_state"] == "awaiting_payment"
+        assert runtime_happy["stop_reason"] == "awaiting_payment"
+        assert runtime_happy["approval_decision"] == "approved"
+        assert runtime_happy["order_id"]
+        assert runtime_happy["tokens"] == 160
+        assert runtime_happy["tool_calls"] == 6
+        assert runtime_happy["runtime"]["checkpoints"] >= 6
+        assert len(runtime_happy["runtime"]["browser_sessions"]) == 1
+        assert runtime_happy["runtime"]["model"]["calls"] == 1
+        assert runtime_happy["runtime"]["model"]["responses_consumed"] == 1
+        assert runtime_happy["runtime"]["model"]["script_exhausted"] is True
+        assert runtime_happy["runtime"]["recommendation"]["sku"] == "NS-A1"
+        assert "rationale" not in runtime_happy["runtime"]["recommendation"]
+        assert (
+            runtime_happy["evidence"]["fixture_audit_event_types"].count("order_created")
+            == 1
+        )
+        happy_backend = runtime_happy["evidence"]["backend_audit_event_types"]
+        assert happy_backend.count("approval_approved") == 1
+        assert happy_backend.count("order_submitted") == 1
+        assert happy_backend.count("order_verified") == 1
+
+        policy_recover = by_id["runtime_policy_reject_recover_to_compliant"]
+        assert policy_recover["task_state"] == "awaiting_approval"
+        assert policy_recover["approval_decision"] == "pending"
+        assert policy_recover["approval_id"]
+        assert policy_recover["order_id"] is None
+        assert policy_recover["tokens"] == 320
+        assert policy_recover["runtime"]["checkpoints"] >= 6
+        assert policy_recover["runtime"]["model"]["calls"] == 2
+        assert policy_recover["runtime"]["model"]["responses_consumed"] == 2
+        pf_fixture = policy_recover["evidence"]["fixture_audit_event_types"]
+        assert pf_fixture.count("draft_created") == 1
+        assert pf_fixture.count("order_created") == 0
+        pf_backend = policy_recover["evidence"]["backend_audit_event_types"]
+        assert pf_backend.count("policy_rejected") == 1
+        assert pf_backend.count("policy_evaluated") == 1
+        assert pf_backend.count("approval_requested") == 1
+        assert any(
+            step.get("node") == "validate"
+            and step.get("action") == "validate_policy"
+            and step.get("status") == "rejected"
+            for step in policy_recover["runtime"]["steps"]
+        )
+        assert any(
+            step.get("node") == "recover"
+            and step.get("action") == "recover"
+            and step.get("status") == "ok"
+            for step in policy_recover["runtime"]["steps"]
+        )
+
+        budget_paused = by_id["runtime_budget_paused_budget"]
+        assert budget_paused["task_state"] == "paused_budget"
+        assert budget_paused["stop_reason"] == "budget_exhausted"
+        assert budget_paused["approval_id"] is None
+        assert budget_paused["approval_decision"] is None
+        assert budget_paused["order_id"] is None
+        assert budget_paused["tokens"] == 160
+        assert budget_paused["tool_calls"] == 4
+        assert budget_paused["runtime"]["budget_pause_reason"] == "max_steps"
+        assert budget_paused["runtime"]["usage"]["steps"] == 2
+        assert budget_paused["runtime"]["window_usage"]["steps"] == 2
+        assert budget_paused["runtime"]["checkpoints"] >= 2
+        assert budget_paused["runtime"]["model"]["calls"] == 1
+        bp_fixture = budget_paused["evidence"]["fixture_audit_event_types"]
+        assert bp_fixture.count("draft_created") == 0
+        assert bp_fixture.count("order_created") == 0
+        assert "approval_requested" not in budget_paused["evidence"]["backend_audit_event_types"]
+
+        budget_resume = by_id["runtime_budget_resume_reobserve"]
+        assert budget_resume["task_state"] == "awaiting_payment"
+        assert budget_resume["stop_reason"] == "awaiting_payment"
+        assert budget_resume["approval_decision"] == "approved"
+        assert budget_resume["order_id"]
+        assert budget_resume["tokens"] == 320
+        assert budget_resume["tool_calls"] == 10
+        assert budget_resume["runtime"]["usage"]["steps"] == 8
+        assert budget_resume["runtime"]["window_usage"]["steps"] == 6
+        assert budget_resume["runtime"]["resume_count"] == 1
+        assert len(budget_resume["runtime"]["browser_sessions"]) == 2
+        assert budget_resume["runtime"]["checkpoints"] >= 8
+        assert budget_resume["runtime"]["model"]["calls"] == 2
+        assert budget_resume["runtime"]["model"]["responses_consumed"] == 2
+        assert (
+            sum(
+                1
+                for step in budget_resume["runtime"]["steps"]
+                if step.get("node") == "observe"
+                and step.get("action") == "observe_fixture"
+                and step.get("status") == "ok"
+            )
+            == 2
+        )
+        br_backend = budget_resume["evidence"]["backend_audit_event_types"]
+        assert br_backend.count("run_paused_budget") == 1
+        assert br_backend.count("run_resumed") == 1
+        assert br_backend.count("approval_requested") == 1
+        assert br_backend.count("approval_approved") == 1
+        assert br_backend.count("order_submitted") == 1
+        assert br_backend.count("order_verified") == 1
+        br_fixture = budget_resume["evidence"]["fixture_audit_event_types"]
+        assert br_fixture.count("draft_created") == 1
+        assert br_fixture.count("order_created") == 1
+
+        model_error = by_id["runtime_model_error_recover"]
+        assert model_error["task_state"] == "awaiting_approval"
+        assert model_error["approval_decision"] == "pending"
+        assert model_error["approval_id"]
+        assert model_error["order_id"] is None
+        assert model_error["tokens"] == 160
+        assert model_error["runtime"]["checkpoints"] >= 6
+        assert model_error["runtime"]["model"]["calls"] == 2
+        assert model_error["runtime"]["model"]["responses_consumed"] == 2
+        me_backend = model_error["evidence"]["backend_audit_event_types"]
+        assert me_backend.count("recovery_attempted") == 1
+        assert me_backend.count("approval_requested") == 1
+        me_fixture = model_error["evidence"]["fixture_audit_event_types"]
+        assert me_fixture.count("draft_created") == 1
+        assert me_fixture.count("order_created") == 0
+        assert any(
+            step.get("node") == "plan"
+            and step.get("action") == "model_plan"
+            and step.get("status") == "error"
+            for step in model_error["runtime"]["steps"]
+        )
+        assert any(
+            step.get("node") == "plan"
+            and step.get("action") == "model_plan"
+            and step.get("status") == "ok"
+            for step in model_error["runtime"]["steps"]
+        )
+
         for run in runs:
             fixture_events = run["evidence"]["fixture_audit_event_types"]
             backend_events = run["evidence"]["backend_audit_event_types"]
@@ -280,6 +476,7 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
         combined_text = report_text + "\n" + markdown_text
         for known in known_values:
             assert known not in combined_text
+        assert dummy_real_key not in combined_text
         assert "approval_token" not in combined_text
         assert "eyJ" not in combined_text
         assert backend_url not in combined_text

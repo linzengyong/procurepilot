@@ -55,6 +55,14 @@ class InvoiceConfig(_StrictModel):
     tax_id: str | None = Field(default=None, max_length=64)
 
 
+class AgentBudgetOverride(_StrictModel):
+    max_steps: int | None = Field(default=None, ge=1)
+    max_tokens: int | None = Field(default=None, ge=1)
+    max_tool_calls: int | None = Field(default=None, ge=1)
+    max_seconds: float | None = Field(default=None, gt=0)
+    max_cost_cny: float | None = Field(default=None, gt=0)
+
+
 class CreateRunAction(_StrictModel):
     id: str = Field(min_length=1, max_length=64)
     type: Literal["create_run"]
@@ -64,6 +72,23 @@ class CreateRunAction(_StrictModel):
     task: str | None = Field(default=None, min_length=1, max_length=2000)
     shipping: ShippingConfig | None = None
     invoice: InvoiceConfig | None = None
+
+
+class AgentRunAction(_StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: Literal["agent_run"]
+    actor: Actor = "employee"
+    task: str | None = Field(default=None, min_length=1, max_length=2000)
+    shipping: ShippingConfig | None = None
+    invoice: InvoiceConfig | None = None
+    budget: AgentBudgetOverride | None = None
+
+
+class AgentResumeAction(_StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: Literal["agent_resume"]
+    actor: Actor = "employee"
+    budget: AgentBudgetOverride | None = None
 
 
 class ApproveAction(_StrictModel):
@@ -80,7 +105,42 @@ class RejectAction(_StrictModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
-Action = Annotated[CreateRunAction | ApproveAction | RejectAction, Field(discriminator="type")]
+Action = Annotated[
+    CreateRunAction
+    | AgentRunAction
+    | AgentResumeAction
+    | ApproveAction
+    | RejectAction,
+    Field(discriminator="type"),
+]
+
+
+class CiProposalEntry(_StrictModel):
+    kind: Literal["proposal"]
+    merchant_id: str = Field(min_length=1, max_length=32)
+    sku: str = Field(min_length=1, max_length=64)
+    qty: int = Field(ge=1, le=100)
+    rationale: str = Field(min_length=1, max_length=2000)
+
+
+class CiRawEntry(_StrictModel):
+    kind: Literal["raw"]
+    content: str
+
+
+class CiErrorEntry(_StrictModel):
+    kind: Literal["error"]
+    error_type: str = Field(min_length=1, max_length=128)
+    message: str | None = Field(default=None, min_length=1, max_length=500)
+    retryable: bool = False
+    status_code: int | None = None
+    attempts: int = 1
+
+
+CiModelEntry = Annotated[
+    CiProposalEntry | CiRawEntry | CiErrorEntry,
+    Field(discriminator="kind"),
+]
 
 
 class HttpStatusIsCheck(_StrictModel):
@@ -146,6 +206,41 @@ class BackendAuditChainValidCheck(_StrictModel):
     type: Literal["backend_audit_chain_valid"]
 
 
+class StepExistsCheck(_StrictModel):
+    type: Literal["step_exists"]
+    node: str = Field(min_length=1, max_length=64)
+    action: str = Field(min_length=1, max_length=64)
+    status: str | None = Field(default=None, min_length=1, max_length=64)
+    min_count: int = Field(default=1, ge=1)
+
+
+class BrowserSessionCountMinCheck(_StrictModel):
+    type: Literal["browser_session_count_min"]
+    expected: int = Field(ge=1)
+
+
+class CheckpointCountMinCheck(_StrictModel):
+    type: Literal["checkpoint_count_min"]
+    expected: int = Field(ge=1)
+
+
+class BudgetPauseReasonIsCheck(_StrictModel):
+    type: Literal["budget_pause_reason_is"]
+    action: str = Field(min_length=1, max_length=64)
+    expected: str = Field(min_length=1, max_length=128)
+
+
+class ResumeCountIsCheck(_StrictModel):
+    type: Literal["resume_count_is"]
+    action: str = Field(min_length=1, max_length=64)
+    expected: int = Field(ge=0)
+
+
+class ApprovalPresentIsCheck(_StrictModel):
+    type: Literal["approval_present_is"]
+    expected: bool
+
+
 Check = Annotated[
     HttpStatusIsCheck
     | ErrorTypeIsCheck
@@ -158,9 +253,23 @@ Check = Annotated[
     | BackendAuditCountIsCheck
     | BackendAuditContainsCheck
     | FixtureAuditChainValidCheck
-    | BackendAuditChainValidCheck,
+    | BackendAuditChainValidCheck
+    | StepExistsCheck
+    | BrowserSessionCountMinCheck
+    | CheckpointCountMinCheck
+    | BudgetPauseReasonIsCheck
+    | ResumeCountIsCheck
+    | ApprovalPresentIsCheck,
     Field(discriminator="type"),
 ]
+
+ACTION_REFERENCE_CHECKS = (
+    HttpStatusIsCheck,
+    ErrorTypeIsCheck,
+    ReplayedIsCheck,
+    BudgetPauseReasonIsCheck,
+    ResumeCountIsCheck,
+)
 
 
 def validate_invariant_name(name: str) -> str:
@@ -185,6 +294,7 @@ class Scenario(_StrictModel):
     chaos: list[ChaosScenario] = Field(default_factory=list)
     fixture_reset: bool = True
     actions: list[Action] = Field(min_length=1)
+    ci_model: list[CiModelEntry] = Field(default_factory=list)
     expected_invariants: list[str] = Field(min_length=1)
     checks: list[Check] = Field(min_length=1)
     timeout_seconds: int = Field(gt=0)
@@ -241,26 +351,44 @@ class Scenario(_StrictModel):
                 raise ValueError(f"duplicate action id: {action_id}")
             seen_action_ids.add(action_id)
 
-        create_actions = [a for a in self.actions if isinstance(a, CreateRunAction)]
-        if len(create_actions) != 1:
+        initial_actions = [
+            action
+            for action in self.actions
+            if isinstance(action, (CreateRunAction, AgentRunAction))
+        ]
+        if len(initial_actions) != 1:
             raise ValueError(
-                f"scenario must contain exactly one create_run action (found {len(create_actions)})"
+                "scenario must contain exactly one create_run or agent_run initial action "
+                f"(found {len(initial_actions)})"
+            )
+        has_agent_run = any(isinstance(a, AgentRunAction) for a in self.actions)
+        has_agent_resume = any(isinstance(a, AgentResumeAction) for a in self.actions)
+        if has_agent_resume and not has_agent_run:
+            raise ValueError(
+                "agent_resume can only be used in scenarios with an agent_run initial action"
             )
         created = False
         for action in self.actions:
-            if isinstance(action, CreateRunAction):
+            if isinstance(action, (CreateRunAction, AgentRunAction)):
                 created = True
             elif not created:
                 raise ValueError(
-                    f"action '{action.id}' ({action.type}) must appear after create_run"
+                    f"action '{action.id}' ({action.type}) must appear after "
+                    "create_run/agent_run initial action"
                 )
 
+        if "ci" in self.modes and (has_agent_run or has_agent_resume) and not self.ci_model:
+            raise ValueError(
+                "ci_model must be non-empty for agent_run/agent_resume scenarios "
+                "included in ci mode"
+            )
+
         for check in self.checks:
-            action_ref = getattr(check, "action", None)
-            if action_ref is not None and action_ref not in seen_action_ids:
-                raise ValueError(
-                    f"check '{check.type}' references unknown action '{action_ref}'"
-                )
+            if isinstance(check, ACTION_REFERENCE_CHECKS):
+                if check.action not in seen_action_ids:
+                    raise ValueError(
+                        f"check '{check.type}' references unknown action '{check.action}'"
+                    )
 
         restrictive = self.category in FRAGILE_FORBIDDEN_CATEGORIES or bool(
             set(self.tags) & FRAGILE_FORBIDDEN_TAGS
@@ -313,3 +441,12 @@ class GateConfig(_StrictModel):
     frozen: bool
     ci: CiGateConfig
     real: RealGateConfig
+
+    @field_validator("frozen")
+    @classmethod
+    def _validate_frozen(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError(
+                "gate must be frozen (frozen: true); changes after M2 freeze require an ADR"
+            )
+        return value

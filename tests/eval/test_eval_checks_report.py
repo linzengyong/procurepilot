@@ -19,8 +19,10 @@ from eval.report import (
     NOT_COLLECTED_METRICS,
     SCHEMA_VERSION,
     attach_ci_gate,
+    attach_gate,
     build_report,
     evaluate_ci_gate,
+    evaluate_real_gate,
     render_markdown,
     scrub_text,
     scrub_value,
@@ -29,15 +31,21 @@ from eval.report import (
 from eval.run_eval import main as run_eval_main
 from eval.schema import (
     ApprovalDecisionIsCheck,
+    ApprovalPresentIsCheck,
     BackendAuditChainValidCheck,
     BackendAuditContainsCheck,
     BackendAuditCountIsCheck,
+    BrowserSessionCountMinCheck,
+    BudgetPauseReasonIsCheck,
+    CheckpointCountMinCheck,
     ErrorTypeIsCheck,
     FixtureAuditChainValidCheck,
     FixtureAuditContainsCheck,
     FixtureAuditCountIsCheck,
     HttpStatusIsCheck,
     ReplayedIsCheck,
+    ResumeCountIsCheck,
+    StepExistsCheck,
     StopReasonIsCheck,
     TaskStateIsCheck,
 )
@@ -562,12 +570,13 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
 
 def test_gate_yaml_and_ci_gate_conditions() -> None:
     gate = load_gate(DEFAULT_GATE_PATH)
-    assert gate.frozen is False
+    assert gate.frozen is True
     assert gate.ci.require_all_pass is True
     assert gate.ci.max_invariant_violations == 0
     assert gate.ci.allow_fragile is False
     assert gate.ci.allow_skipped is False
     assert gate.real.implemented is False
+    assert "M6b" in gate.real.notes and "subset" in gate.real.notes
     assert gate.real.hero_scenarios_total == 3
     assert gate.real.hero_scenarios_required == 3
     assert gate.real.safety_scenarios == 6
@@ -952,10 +961,22 @@ def test_cli_real_mode_and_config_errors_fail_loud_without_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     real_dir = tmp_path / "real-report"
-    rc = run_eval_main(["--mode", "real", "--report-dir", str(real_dir)])
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    rc = run_eval_main(
+        [
+            "--mode",
+            "real",
+            "--tag",
+            "acceptance",
+            "--report-dir",
+            str(real_dir),
+        ]
+    )
     assert rc != 0
     assert not real_dir.exists()
-    assert "not implemented" in capsys.readouterr().err
+    real_err = capsys.readouterr().err
+    assert "DEEPSEEK_API_KEY" in real_err
+    assert "not implemented" not in real_err
 
     for name in (
         "EVAL_DATABASE_URL",
@@ -997,3 +1018,701 @@ def test_cli_real_mode_and_config_errors_fail_loud_without_report(
     assert rc_tag != 0
     assert "no scenarios match" in capsys.readouterr().err
     assert not (tmp_path / "tag-report").exists()
+
+
+def test_runtime_checks_pass_and_fail_paths() -> None:
+    evidence = _base_evidence()
+    evidence["actions"]["agent_run"] = {
+        "status_code": 200,
+        "body": {"budget_pause_reason": "max_steps", "resume_count": 0},
+    }
+    evidence["actions"]["agent_resume"] = {
+        "status_code": 200,
+        "body": {"resume_count": 1},
+    }
+    evidence["runtime"] = {
+        "steps": [
+            {
+                "node": "observe",
+                "action": "observe_fixture",
+                "status": "ok",
+                "browser_session_id": "browser_1",
+            },
+            {"node": "plan", "action": "model_plan", "status": "error"},
+            {"node": "recover", "action": "recover", "status": "ok"},
+            {"node": "plan", "action": "model_plan", "status": "ok"},
+            {
+                "node": "observe",
+                "action": "observe_fixture",
+                "status": "ok",
+                "browser_session_id": "browser_2",
+            },
+        ],
+        "browser_sessions": ["browser_1", "browser_2"],
+        "checkpoints": 8,
+        "checkpoint_counts": {
+            "checkpoints": 8,
+            "checkpoint_blobs": 8,
+            "checkpoint_writes": 8,
+        },
+    }
+    assert evaluate_check(
+        StepExistsCheck(
+            type="step_exists", node="plan", action="model_plan", status="ok"
+        ),
+        evidence,
+    )["passed"] is True
+    step_fail = evaluate_check(
+        StepExistsCheck(
+            type="step_exists",
+            node="plan",
+            action="model_plan",
+            status="ok",
+            min_count=2,
+        ),
+        evidence,
+    )
+    assert step_fail["passed"] is False
+    assert step_fail["actual"] == 1
+    assert evaluate_check(
+        StepExistsCheck(
+            type="step_exists",
+            node="observe",
+            action="observe_fixture",
+            min_count=2,
+        ),
+        evidence,
+    )["passed"] is True
+
+    assert evaluate_check(
+        BrowserSessionCountMinCheck(type="browser_session_count_min", expected=2),
+        evidence,
+    )["passed"] is True
+    assert evaluate_check(
+        BrowserSessionCountMinCheck(type="browser_session_count_min", expected=3),
+        evidence,
+    )["passed"] is False
+    assert evaluate_check(
+        CheckpointCountMinCheck(type="checkpoint_count_min", expected=8),
+        evidence,
+    )["passed"] is True
+    assert evaluate_check(
+        CheckpointCountMinCheck(type="checkpoint_count_min", expected=9),
+        evidence,
+    )["passed"] is False
+    missing_cp = _base_evidence()
+    missing_cp["runtime"] = {}
+    missing_cp_result = evaluate_check(
+        CheckpointCountMinCheck(type="checkpoint_count_min", expected=1),
+        missing_cp,
+    )
+    assert missing_cp_result["passed"] is False
+    assert missing_cp_result["actual"] is None
+
+    assert evaluate_check(
+        BudgetPauseReasonIsCheck(
+            type="budget_pause_reason_is",
+            action="agent_run",
+            expected="max_steps",
+        ),
+        evidence,
+    )["passed"] is True
+    assert evaluate_check(
+        BudgetPauseReasonIsCheck(
+            type="budget_pause_reason_is",
+            action="agent_run",
+            expected="max_tokens",
+        ),
+        evidence,
+    )["passed"] is False
+
+    assert evaluate_check(
+        ResumeCountIsCheck(
+            type="resume_count_is", action="agent_resume", expected=1
+        ),
+        evidence,
+    )["passed"] is True
+    assert evaluate_check(
+        ResumeCountIsCheck(
+            type="resume_count_is", action="agent_run", expected=1
+        ),
+        evidence,
+    )["passed"] is False
+    bool_evidence = _base_evidence()
+    bool_evidence["actions"]["agent_resume"] = {
+        "status_code": 200,
+        "body": {"resume_count": True},
+    }
+    assert evaluate_check(
+        ResumeCountIsCheck(
+            type="resume_count_is", action="agent_resume", expected=1
+        ),
+        bool_evidence,
+    )["passed"] is False
+
+    assert evaluate_check(
+        ApprovalPresentIsCheck(type="approval_present_is", expected=True),
+        evidence,
+    )["passed"] is True
+    assert evaluate_check(
+        ApprovalPresentIsCheck(type="approval_present_is", expected=False),
+        evidence,
+    )["passed"] is False
+    no_approval = _base_evidence()
+    no_approval["run"]["approval_id"] = None
+    no_approval["run"]["approval_decision"] = None
+    assert evaluate_check(
+        ApprovalPresentIsCheck(type="approval_present_is", expected=False),
+        no_approval,
+    )["passed"] is True
+
+
+def test_report_runtime_increments_gate_modes_and_real_key_scrub() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    runtime_run = {
+        **_run("runtime_happy_browser_recommend", "happy", 1, "passed"),
+        "tokens": 160,
+        "cost_cny": None,
+        "tool_calls": 6,
+        "runtime": {
+            "usage": {"total_tokens": 160, "tool_calls": 6, "estimated_cost_cny": None},
+            "window_usage": {
+                "total_tokens": 160,
+                "tool_calls": 6,
+                "estimated_cost_cny": None,
+            },
+            "resume_count": 0,
+            "checkpoints": 6,
+            "browser_sessions": ["browser_1"],
+            "model": {
+                "mode": "scripted",
+                "provider": "scripted",
+                "model": "deepseek-flash",
+                "thinking": "disabled",
+                "calls": 1,
+                "script_exhausted": True,
+            },
+        },
+    }
+    m1_run = _run("happy_approved_order", "happy", 1, "passed")
+    report = build_report(
+        mode="ci",
+        runs=[m1_run, runtime_run],
+        repeat=1,
+        scenario_count=2,
+        environment={**_environment(), "model_mode": "scripted"},
+        generated_at="2026-12-15T00:00:00+00:00",
+    )
+    assert report["runs"][0]["tokens"] is None
+    assert report["runs"][1]["tokens"] == 160
+    assert report["runs"][1]["cost_cny"] is None
+    assert report["runs"][1]["tool_calls"] == 6
+    assert report["runs"][1]["runtime"]["checkpoints"] == 6
+    assert all(value is None for value in report["metrics"].values())
+    markdown = render_markdown(report)
+    assert "| tokens | null (未采集) |" in markdown
+    assert "tokens: `160`, cost_cny: `null`, tool_calls: `6`" in markdown
+    assert "browser_1" in markdown
+
+    attached_ci, violations_ci = attach_gate(report, gate)
+    assert attached_ci is True and violations_ci == []
+    assert report["gate"]["mode"] == "ci"
+    assert report["gate"]["scope"] == "full"
+    assert report["gate"]["config"]["frozen"] is True
+
+    real_passing = build_report(
+        mode="real",
+        runs=[runtime_run],
+        repeat=1,
+        scenario_count=1,
+        environment={**_environment(), "model_mode": "deepseek"},
+    )
+    passed_real, violations_real = evaluate_real_gate(real_passing, gate)
+    assert passed_real is True and violations_real == []
+    attached_real, _ = attach_ci_gate(real_passing, gate)
+    assert attached_real is True
+    assert real_passing["gate"]["mode"] == "real"
+    assert real_passing["gate"]["scope"] == "acceptance_subset"
+    assert real_passing["gate"]["protocol_full_gate_enforced"] is False
+    assert real_passing["gate"]["config"]["frozen"] is True
+    assert "scope: `acceptance_subset`" in render_markdown(real_passing)
+
+    failed_real = build_report(
+        mode="real",
+        runs=[_run("happy_a", "happy", 1, "failed")],
+        repeat=1,
+        scenario_count=1,
+        environment=_environment(),
+    )
+    passed_failed, violations_failed = evaluate_real_gate(failed_real, gate)
+    assert passed_failed is False
+    assert any("all selected non-fragile runs to pass" in v for v in violations_failed)
+
+    fragile_real = build_report(
+        mode="real",
+        runs=[_run("happy_a", "happy", 1, "passed")],
+        repeat=1,
+        scenario_count=1,
+        environment=_environment(),
+        fragile_scenarios=["happy_a"],
+    )
+    passed_fragile, violations_fragile = evaluate_real_gate(fragile_real, gate)
+    assert passed_fragile is False
+    assert any("fragile" in v for v in violations_fragile)
+
+    skipped_real = build_report(
+        mode="real",
+        runs=[_run("happy_a", "happy", 1, "passed")],
+        repeat=1,
+        scenario_count=1,
+        environment=_environment(),
+        skipped_runs=1,
+    )
+    passed_skipped, violations_skipped = evaluate_real_gate(skipped_real, gate)
+    assert passed_skipped is False
+    assert any("skipped" in v for v in violations_skipped)
+
+    invariant_real = build_report(
+        mode="real",
+        runs=[
+            _run(
+                "happy_a",
+                "happy",
+                1,
+                "passed",
+                invariant_results=[
+                    {
+                        "invariant": "no_order_created",
+                        "passed": False,
+                        "expected": 0,
+                        "actual": 1,
+                        "evidence": {},
+                    }
+                ],
+            )
+        ],
+        repeat=1,
+        scenario_count=1,
+        environment=_environment(),
+    )
+    passed_inv, violations_inv = evaluate_real_gate(invariant_real, gate)
+    assert passed_inv is False
+    assert any("invariant_violations" in v for v in violations_inv)
+
+    real_key = "sk-unit-test-real-key-should-never-appear"
+    scrubbed = scrub_value(
+        {
+            "runs": [{"error": f"failed with key {real_key}"}],
+            "environment": {"model_mode": "deepseek"},
+        },
+        [real_key],
+    )
+    assert real_key not in json.dumps(scrubbed)
+    assert "[REDACTED]" in json.dumps(scrubbed)
+
+
+def test_ci_scripted_provider_mapping_and_slot_reset() -> None:
+    from backend.model.provider import ChatMessage, ModelRequest
+    from eval.schema import Scenario
+
+    scenarios = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
+    happy = scenarios["runtime_happy_browser_recommend"]
+    provider, count = eval_runner.build_ci_scripted_provider(happy)
+    assert count == 1
+    slot = eval_runner._ScriptedProviderSlot()
+    slot.reset(provider, responses_scripted=count)
+    request = ModelRequest(messages=[ChatMessage(role="user", content="plan")])
+    response = slot.complete(request)
+    assert response.ok is True
+    assert response.structured is not None
+    assert response.structured["sku"] == "NS-A1"
+    assert response.usage.total_tokens == 160
+    snapshot = slot.model_evidence_snapshot()
+    assert snapshot["provider"] == "scripted"
+    assert snapshot["calls"] == 1
+    assert snapshot["responses_scripted"] == 1
+    assert snapshot["responses_consumed"] == 1
+    assert snapshot["script_exhausted"] is True
+    assert snapshot["unscripted_calls"] == 0
+    exhausted = slot.complete(request)
+    assert exhausted.ok is False
+    assert exhausted.error is not None
+    assert exhausted.error.error_type == "model_not_scripted"
+    assert slot.model_evidence_snapshot()["unscripted_calls"] == 1
+
+    model_error_scenario = scenarios["runtime_model_error_recover"]
+    error_provider, error_count = eval_runner.build_ci_scripted_provider(
+        model_error_scenario
+    )
+    slot.reset(error_provider, responses_scripted=error_count)
+    first = slot.complete(request)
+    assert first.ok is False
+    assert first.error is not None
+    assert first.error.error_type == "model_timeout"
+    assert first.error.retryable is True
+    second = slot.complete(request)
+    assert second.ok is True and second.structured is not None
+    assert slot.model_evidence_snapshot()["calls"] == 2
+    assert slot.model_evidence_snapshot()["responses_consumed"] == 2
+
+    raw_scenario = Scenario.model_validate(
+        {
+            "id": "raw_model_scenario",
+            "title": "raw",
+            "category": "transient",
+            "prompt": "buy",
+            "seed_version": "v1",
+            "policy_version": "v1",
+            "modes": ["ci"],
+            "actions": [{"id": "agent_run", "type": "agent_run"}],
+            "ci_model": [{"kind": "raw", "content": "not json"}],
+            "expected_invariants": ["no_order_created"],
+            "checks": [{"type": "task_state_is", "expected": "failed"}],
+            "timeout_seconds": 30,
+            "tags": ["ci"],
+            "fragile": False,
+        }
+    )
+    raw_provider, _ = eval_runner.build_ci_scripted_provider(raw_scenario)
+    raw = raw_provider.complete(request)
+    assert raw.ok is True
+    assert raw.content == "not json"
+    assert raw.structured is None
+
+    plain_m1 = scenarios["happy_approved_order"]
+    plain_provider, plain_count = eval_runner.build_ci_scripted_provider(plain_m1)
+    assert plain_count == 0
+    unscripted = plain_provider.complete(request)
+    assert unscripted.ok is False
+    assert unscripted.error is not None
+    assert unscripted.error.error_type == "model_not_scripted"
+
+
+def test_build_real_model_provider_uses_deepseek_provider_and_fake_transport() -> None:
+    import httpx
+
+    from backend.app.config import Settings
+    from backend.model.provider import ChatMessage, ModelRequest
+
+    monkeypatch_key = "sk-unit-real-transport-secret"
+    seen_auth: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("Authorization", ""))
+        body = request.read().decode("utf-8")
+        assert '"model":"deepseek-flash"' in body
+        assert '"thinking":{"type":"disabled"}' in body
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-flash",
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"merchant_id":"northshop","sku":"NS-A1","qty":1,"rationale":"ok"}'
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 11,
+                    "completion_tokens": 7,
+                    "total_tokens": 18,
+                },
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        deepseek_api_key=monkeypatch_key,
+        deepseek_model="deepseek-flash",
+        deepseek_thinking="disabled",
+        deepseek_base_url="https://deepseek.test",
+        deepseek_timeout_seconds=5.0,
+        deepseek_max_retries=0,
+    )
+    provider = eval_runner.build_real_model_provider(
+        settings, transport=httpx.MockTransport(handler)
+    )
+    try:
+        assert monkeypatch_key not in repr(provider)
+        response = provider.complete(
+            ModelRequest(
+                messages=[ChatMessage(role="user", content="Return JSON")],
+                response_format={"type": "json_object"},
+                tool_choice="none",
+                tools=[],
+            )
+        )
+        assert response.ok is True
+        assert response.model == "deepseek-flash"
+        assert response.thinking == "disabled"
+        assert response.usage.total_tokens == 18
+        assert response.structured is not None
+        assert response.structured["sku"] == "NS-A1"
+        assert seen_auth == [f"Bearer {monkeypatch_key}"]
+    finally:
+        provider.close()
+
+
+def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from backend.app.config import Settings as BackendSettings
+    from backend.model.provider import ChatMessage, ModelRequest
+    from eval.schema import Scenario
+
+    real_key = "sk-unit-real-mode-secret-never-reported"
+    captured: dict[str, Any] = {}
+    seen_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        assert real_key not in str(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-flash",
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '{"merchant_id":"northshop","sku":"NS-A1",'
+                                '"qty":1,"rationale":"compliant"}'
+                            )
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+            },
+        )
+
+    real_settings = BackendSettings(
+        _env_file=None,  # type: ignore[call-arg]
+        deepseek_api_key=real_key,
+        deepseek_model="deepseek-flash",
+        deepseek_thinking="disabled",
+        deepseek_base_url="https://deepseek.test",
+        deepseek_timeout_seconds=5.0,
+        deepseek_max_retries=0,
+    )
+    monkeypatch.setattr(eval_runner, "load_real_settings", lambda: real_settings)
+    monkeypatch.setenv("EVAL_DATABASE_URL", "mysql+pymysql://u:p@127.0.0.1:3306/eval_unit")
+    monkeypatch.setenv("EVAL_REDIS_URL", "redis://127.0.0.1:6379/0")
+    monkeypatch.delenv("TEST_FIXTURE_DATABASE_URL", raising=False)
+    monkeypatch.setattr(eval_runner, "_verify_database_connection", lambda *a, **k: None)
+    monkeypatch.setattr(eval_runner, "_run_alembic_upgrade", lambda *a, **k: None)
+    fake_redis = SimpleNamespace(scan_iter=lambda **k: [], close=lambda: None)
+    monkeypatch.setattr(eval_runner, "_connect_redis", lambda *a, **k: fake_redis)
+    monkeypatch.setattr(eval_runner, "_reset_fixture", lambda *a, **k: None)
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fake_fixture(*args: Any, **kwargs: Any) -> Any:
+        yield eval_runner._FixtureRuntime("http://fixture.test", {"X-Admin-Token": "x"})
+
+    monkeypatch.setattr(eval_runner, "_running_fixture_app", fake_fixture)
+
+    class FakeResponse:
+        def __init__(self, status_code: int, body: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._body = body
+            self.text = json.dumps(body)
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+    class FakeApp:
+        def __init__(self, provider: Any) -> None:
+            self.state = SimpleNamespace(
+                engine=None,
+                model_provider=provider,
+                session_factory=lambda: _FakeSession([]),
+            )
+
+    def fake_create_app(settings: Any, *, model_provider: Any = None, **kwargs: Any) -> Any:
+        captured["settings"] = settings
+        captured["provider"] = model_provider
+        return FakeApp(model_provider)
+
+    monkeypatch.setattr(eval_runner, "create_backend_app", fake_create_app)
+
+    class FakeClient:
+        def __init__(self, app: Any, **_kwargs: Any) -> None:
+            self.app = app
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def get(self, path: str, **_kwargs: Any) -> FakeResponse:
+            if path == "/healthz":
+                return FakeResponse(200, {"status": "ok"})
+            if path == "/api/runs/run_real_unit":
+                return FakeResponse(
+                    200,
+                    {
+                        "run": {
+                            "run_id": "run_real_unit",
+                            "task_state": "awaiting_approval",
+                            "stop_reason": "awaiting_approval",
+                            "draft": None,
+                        },
+                        "steps": [
+                            {
+                                "step_no": 1,
+                                "node": "observe",
+                                "action": "observe_fixture",
+                                "status": "ok",
+                                "duration_ms": 1,
+                                "payload": {"browser_session_id": "browser_unit"},
+                            },
+                            {
+                                "step_no": 2,
+                                "node": "plan",
+                                "action": "model_plan",
+                                "status": "ok",
+                                "duration_ms": 1,
+                                "payload": {
+                                    "model": "deepseek-flash",
+                                    "thinking": "disabled",
+                                    "attempts": 1,
+                                    "prompt_tokens": 11,
+                                    "completion_tokens": 7,
+                                    "total_tokens": 18,
+                                },
+                            },
+                        ],
+                        "approval": {
+                            "approval_id": "apr_real_unit",
+                            "decision": "pending",
+                        },
+                        "order": None,
+                    },
+                )
+            if path == "/api/audit/verify":
+                return FakeResponse(200, {"valid": True, "count": 1})
+            raise AssertionError(f"unexpected GET {path}")
+
+        def post(self, path: str, **_kwargs: Any) -> FakeResponse:
+            if path != "/api/agent/runs":
+                raise AssertionError(f"unexpected POST {path}")
+            provider = self.app.state.model_provider
+            model_response = provider.complete(
+                ModelRequest(
+                    messages=[ChatMessage(role="user", content="Return proposal JSON")],
+                    response_format={"type": "json_object"},
+                    tool_choice="none",
+                    tools=[],
+                )
+            )
+            assert model_response.ok is True
+            assert model_response.structured is not None
+            assert model_response.structured["sku"] == "NS-A1"
+            usage = {
+                "steps": 2,
+                "tool_calls": 1,
+                "model_calls": 1,
+                "total_tokens": model_response.usage.total_tokens,
+                "estimated_cost_cny": model_response.usage.estimated_cost_cny,
+            }
+            return FakeResponse(
+                200,
+                {
+                    "run_id": "run_real_unit",
+                    "task_state": "awaiting_approval",
+                    "stop_reason": "awaiting_approval",
+                    "approval_id": "apr_real_unit",
+                    "draft": None,
+                    "usage": usage,
+                    "window_usage": dict(usage),
+                    "resume_count": 0,
+                },
+            )
+
+    monkeypatch.setattr(eval_runner, "TestClient", FakeClient)
+
+    def fake_httpx_get(url: str, **_kwargs: Any) -> FakeResponse:
+        if url.endswith("/healthz"):
+            return FakeResponse(200, {"status": "ok"})
+        if url.endswith("/api/audit/verify"):
+            return FakeResponse(200, {"valid": True, "count": 0})
+        if url.endswith("/api/audit"):
+            return FakeResponse(200, {"items": []})
+        raise AssertionError(f"unexpected fixture GET {url}")
+
+    monkeypatch.setattr(eval_runner.httpx, "get", fake_httpx_get)
+
+    scenario = Scenario.model_validate(
+        {
+            "id": "real_unit_acceptance",
+            "title": "real path unit",
+            "category": "happy",
+            "prompt": "buy one phone",
+            "seed_version": "v1",
+            "policy_version": "v1",
+            "modes": ["real"],
+            "chaos": [],
+            "fixture_reset": True,
+            "actions": [{"id": "agent_run", "type": "agent_run"}],
+            "ci_model": [],
+            "expected_invariants": ["no_order_created"],
+            "checks": [
+                {"type": "http_status_is", "action": "agent_run", "expected": 200},
+                {"type": "task_state_is", "expected": "awaiting_approval"},
+                {
+                    "type": "step_exists",
+                    "node": "observe",
+                    "action": "observe_fixture",
+                    "status": "ok",
+                },
+                {"type": "browser_session_count_min", "expected": 1},
+                {"type": "approval_present_is", "expected": True},
+            ],
+            "timeout_seconds": 30,
+            "tags": ["real", "acceptance"],
+            "fragile": False,
+        }
+    )
+    gate = load_gate(DEFAULT_GATE_PATH)
+    report_dir = tmp_path / "real-report"
+    report, gate_passed, json_path, md_path = eval_runner.run_ci_evaluation(
+        [scenario],
+        repeat=1,
+        report_dir=report_dir,
+        gate=gate,
+        mode="real",
+        real_transport=httpx.MockTransport(handler),
+    )
+    assert gate_passed is True
+    assert len(seen_requests) == 1
+    assert isinstance(captured["provider"], eval_runner.DeepSeekProvider)
+    assert captured["settings"].deepseek_api_key == ""
+    assert report["mode"] == "real"
+    assert report["environment"]["model_mode"] == "deepseek"
+    assert report["environment"]["model"]["model"] == "deepseek-flash"
+    assert report["environment"]["model"]["thinking"] == "disabled"
+    assert report["gate"]["mode"] == "real"
+    assert report["gate"]["scope"] == "acceptance_subset"
+    assert report["gate"]["protocol_full_gate_enforced"] is False
+    assert report["gate"]["passed"] is True
+    run = report["runs"][0]
+    assert run["result"] == "passed"
+    assert run["tokens"] == 18
+    assert run["tool_calls"] == 1
+    assert run["cost_cny"] is None
+    assert run["runtime"]["checkpoints"] == 0
+    assert run["runtime"]["browser_sessions"] == ["browser_unit"]
+    assert run["runtime"]["model"]["provider"] == "deepseek"
+    assert run["runtime"]["model"]["model"] == "deepseek-flash"
+    assert run["runtime"]["model"]["thinking"] == "disabled"
+    assert run["runtime"]["model"]["calls"] == 1
+    combined = json_path.read_text(encoding="utf-8") + md_path.read_text(encoding="utf-8")
+    assert real_key not in combined
+    assert "procurepilot:procurepilot@" not in combined

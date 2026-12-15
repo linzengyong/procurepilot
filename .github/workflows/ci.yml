@@ -137,8 +137,10 @@ jobs:
           enable-cache: true
       - name: Sync dependencies
         run: uv sync --all-extras
+      - name: Install Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
       - name: Run eval CI mode
-        run: uv run python -m eval.run_eval --mode ci --report-dir data/eval-reports/ci
+        run: uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci
       - name: Upload eval report
         if: always()
         uses: actions/upload-artifact@v4
