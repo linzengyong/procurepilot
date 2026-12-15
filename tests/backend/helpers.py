@@ -80,6 +80,9 @@ def make_backend_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "rate_limit_window_seconds": 60,
         "rate_limit_create_run_max": 10000,
         "rate_limit_approval_max": 10000,
+        "deepseek_api_key": "",
+        "automation_event_sink": "null",
+        "automation_event_log": str(tmp_path / "automation-events.jsonl"),
     }
     values.update(overrides)
     return Settings(**values)
@@ -94,6 +97,9 @@ class FakeFixtureClient:
         self.healthy = True
         self.reconcile_unavailable = False
         self.create_draft_error: Exception | None = None
+        self.create_draft_error_queue: list[Exception] = []
+        self.get_draft_error_queue: list[Exception] = []
+        self.draft_overrides: dict[str, dict[str, Any]] = {}
         self.unexpected_before_create_error: Exception | None = None
         self.unexpected_after_create_error: Exception | None = None
         self.calls: list[str] = []
@@ -112,6 +118,8 @@ class FakeFixtureClient:
 
     def create_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.calls.append("POST /api/drafts")
+        if self.create_draft_error_queue:
+            raise self.create_draft_error_queue.pop(0)
         if self.create_draft_error is not None:
             raise self.create_draft_error
         sku = str(payload["sku"])
@@ -165,6 +173,21 @@ class FakeFixtureClient:
             for key, value in draft.items()
             if key not in {"shipping", "invoice"}
         }
+
+    def get_draft(self, draft_id: str) -> dict[str, Any]:
+        self.calls.append("GET /api/drafts/{id}")
+        if self.get_draft_error_queue:
+            raise self.get_draft_error_queue.pop(0)
+        draft = self.drafts.get(draft_id)
+        if draft is None:
+            raise FixtureErrorResponse(404, "draft_not_found", "draft not found")
+        result = {
+            key: value
+            for key, value in draft.items()
+            if key not in {"shipping", "invoice"}
+        }
+        result.update(self.draft_overrides.get(draft_id, {}))
+        return result
 
     def create_order(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.calls.append("POST /api/orders")

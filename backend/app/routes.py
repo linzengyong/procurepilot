@@ -5,11 +5,23 @@ from fastapi.responses import JSONResponse
 
 from backend.app.config import Settings
 from backend.app.demo_auth import DemoUser, get_demo_user, require_role
-from backend.app.schemas import CreateRunRequest, RejectRequest
+from backend.app.runtime_service import AgentRuntimeService
+from backend.app.schemas import (
+    AgentResumeRequest,
+    AgentRunRequest,
+    CreateRunRequest,
+    RejectRequest,
+)
 from backend.app.service import ProcurementService
+from backend.integrations.events import AutomationEventSink, emit_event_sync, make_event
 
 
-def create_router(service: ProcurementService, settings: Settings) -> APIRouter:
+def create_router(
+    service: ProcurementService,
+    settings: Settings,
+    runtime_service: AgentRuntimeService | None = None,
+    event_sink: AutomationEventSink | None = None,
+) -> APIRouter:
     router = APIRouter()
 
     @router.get("/healthz")
@@ -26,6 +38,33 @@ def create_router(service: ProcurementService, settings: Settings) -> APIRouter:
             "create_run", user.username, settings.rate_limit_create_run_max
         )
         return service.create_run(user=user, payload=payload)
+
+    @router.post("/api/agent/runs")
+    def create_agent_run(
+        payload: AgentRunRequest,
+        user: Annotated[DemoUser, Depends(require_role("employee"))],
+    ) -> dict[str, Any]:
+        if runtime_service is None:
+            raise RuntimeError("agent runtime service is not configured")
+        service.enforce_rate_limit(
+            "agent_run", user.username, settings.rate_limit_create_run_max
+        )
+        return runtime_service.create_agent_run(user=user, payload=payload)
+
+    @router.post("/api/agent/runs/{run_id}/resume")
+    def resume_agent_run(
+        run_id: str,
+        user: Annotated[DemoUser, Depends(require_role("employee"))],
+        payload: AgentResumeRequest | None = None,
+    ) -> dict[str, Any]:
+        if runtime_service is None:
+            raise RuntimeError("agent runtime service is not configured")
+        service.enforce_rate_limit(
+            "agent_resume", user.username, settings.rate_limit_create_run_max
+        )
+        return runtime_service.resume_agent_run(
+            user=user, run_id=run_id, payload=payload
+        )
 
     @router.get("/api/runs")
     def list_runs(
@@ -56,7 +95,46 @@ def create_router(service: ProcurementService, settings: Settings) -> APIRouter:
         service.enforce_rate_limit(
             "approval", user.username, settings.rate_limit_approval_max
         )
-        return service.approve(user=user, approval_id=approval_id)
+        result = service.approve(user=user, approval_id=approval_id)
+        order = result.get("order") if isinstance(result.get("order"), dict) else None
+        payload: dict[str, Any] = {
+            "approval_id": approval_id,
+            "decision": result.get("approval_decision"),
+            "task_state": result.get("task_state"),
+            "run_status": result.get("run_status"),
+            "stop_reason": result.get("stop_reason"),
+            "replayed": bool(result.get("replayed", False)),
+        }
+        if order is not None and order.get("order_id") is not None:
+            payload["order_id"] = order.get("order_id")
+        try:
+            emit_event_sync(
+                event_sink,
+                make_event("approval.resolved", run_id=result.get("run_id"), payload=payload),
+            )
+        except Exception:
+            pass
+        if result.get("task_state") in {"awaiting_payment", "completed"}:
+            completed_payload: dict[str, Any] = {
+                "approval_id": approval_id,
+                "task_state": result.get("task_state"),
+                "stop_reason": result.get("stop_reason"),
+                "replayed": bool(result.get("replayed", False)),
+            }
+            if order is not None and order.get("order_id") is not None:
+                completed_payload["order_id"] = order.get("order_id")
+            try:
+                emit_event_sync(
+                    event_sink,
+                    make_event(
+                        "run.completed",
+                        run_id=result.get("run_id"),
+                        payload=completed_payload,
+                    ),
+                )
+            except Exception:
+                pass
+        return result
 
     @router.post("/api/approvals/{approval_id}/reject")
     def reject_approval(
@@ -68,7 +146,26 @@ def create_router(service: ProcurementService, settings: Settings) -> APIRouter:
             "approval", user.username, settings.rate_limit_approval_max
         )
         reason = payload.reason if payload is not None else None
-        return service.reject(user=user, approval_id=approval_id, reason=reason)
+        result = service.reject(user=user, approval_id=approval_id, reason=reason)
+        try:
+            emit_event_sync(
+                event_sink,
+                make_event(
+                    "approval.resolved",
+                    run_id=result.get("run_id"),
+                    payload={
+                        "approval_id": approval_id,
+                        "decision": result.get("approval_decision"),
+                        "task_state": result.get("task_state"),
+                        "run_status": result.get("run_status"),
+                        "stop_reason": result.get("stop_reason"),
+                        "replayed": bool(result.get("replayed", False)),
+                    },
+                ),
+            )
+        except Exception:
+            pass
+        return result
 
     @router.get("/api/audit/verify")
     def verify_audit(

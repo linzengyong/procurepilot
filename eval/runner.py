@@ -73,7 +73,7 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _response_json(response: httpx.Response) -> Any:
+def _response_json(response: Any) -> Any:
     try:
         return response.json()
     except ValueError:

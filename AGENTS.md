@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M1b2 完成（M1a fixture + M1b1 backend + M1b2 eval 骨架/5 条场景/CI）；下一步 M2
+- 当前阶段：M2a 完成（Agent Runtime 核心：LangGraph/DeepSeek/PolicyEngine/Playwright/MySQL checkpoint/预算/扩展缝）；下一步 M2b（新增 eval 场景/Real 验收/gate 冻结）
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -53,16 +53,21 @@ procurepilot/
 ## 3. 常用命令（M1 填充）
 
 ```bash
-# 安装
+# 安装（M2a 起含 langgraph/langgraph-checkpoint-mysql/playwright/langchain-core）
 uv sync --all-extras
+uv run playwright install chromium   # 本地 Windows；CI 用 --with-deps chromium
 
-# 本地门禁
+# 本地门禁（默认含真实 Chromium 的 browser marker 测试；-m "not mysql and not browser" 可跳过浏览器）
 uv run pytest -m "not mysql" -q
+uv run pytest -m "not mysql and not browser" -q   # 可选：无 Chromium 的快速单测
 uv run ruff check backend/ fixture/ eval/ tests/
 uv run mypy backend/ fixture/ eval/ tests/
-# MySQL 8.4 (+ 可选真实 Redis)：TEST_DATABASE_URL 指向一次性测试库
+# MySQL 8.4 + Redis 7：TEST_DATABASE_URL 指向一次性测试库；mysql marker 含 runtime/checkpoint/浏览器集成
 TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" \
 TEST_REDIS_URL="redis://127.0.0.1:6379/0" uv run pytest -m mysql -q
+
+# 真实 DeepSeek 手动探针（不进 CI；读取 .env 的 DEEPSEEK_API_KEY，只输出脱敏元数据）
+uv run python scripts/real_model_probe.py
 
 # 后端迁移
 uv run alembic upgrade head

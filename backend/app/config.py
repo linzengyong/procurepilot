@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from typing import Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,19 +31,47 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379/0"
     fixture_base_url: str = "http://localhost:8100"
-    fixture_admin_token: str = ""
+    fixture_admin_token: str = Field(default="", repr=False)
     fixture_timeout_seconds: float = Field(default=5.0, gt=0)
 
-    approval_signing_secret: str = ""
+    approval_signing_secret: str = Field(default="", repr=False)
     approval_timeout_seconds: int = Field(default=600, ge=0)
+
+    # DeepSeek (OpenAI-compatible Chat Completions). The key is only held in memory
+    # and passed to DeepSeekProvider; it must never be logged/serialized/reported.
+    deepseek_api_key: str = Field(default="", repr=False)
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-flash"
+    deepseek_thinking: str = "disabled"
+    deepseek_timeout_seconds: float = Field(default=30.0, gt=0)
+    deepseek_max_retries: int = Field(default=2, ge=0, le=5)
+    # CNY per 1M tokens; 0.0 means pricing is not configured and estimated_cost_cny
+    # is reported as null (never fabricated).
+    deepseek_input_price_cny_per_million: float = Field(default=0.0, ge=0)
+    deepseek_output_price_cny_per_million: float = Field(default=0.0, ge=0)
 
     max_steps: int = Field(default=30, ge=1)
     max_tokens_per_run: int = Field(default=80000, ge=1)
     max_seconds_per_run: int = Field(default=300, ge=1)
+    max_tool_calls_per_run: int = Field(default=60, ge=1)
+    # 0.0 disables the cost ceiling (estimated_cost_cny is still recorded when pricing is set).
+    max_cost_cny_per_run: float = Field(default=0.0, ge=0)
 
     rate_limit_window_seconds: int = Field(default=60, ge=1)
     rate_limit_create_run_max: int = Field(default=60, ge=1)
     rate_limit_approval_max: int = Field(default=120, ge=1)
+
+    automation_event_sink: Literal["null", "jsonl"] = "null"
+    automation_event_log: str = "./data/automation/events.jsonl"
+
+    @field_validator("deepseek_model")
+    @classmethod
+    def _validate_deepseek_model(cls, value: str) -> str:
+        if value.strip() != "deepseek-flash":
+            raise ValueError(
+                "DEEPSEEK_MODEL must be the official model id deepseek-flash"
+            )
+        return "deepseek-flash"
 
     def resolved_database_url(self) -> str:
         if self.database_url.strip():
