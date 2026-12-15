@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -11,13 +12,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.agent.approval import (
-    SUBMIT_ORDER_ACTION,
-    build_approval_claims,
-    generate_approval_id,
-    generate_jti,
-    sign_approval_token,
-)
+from backend.agent.approval import SUBMIT_ORDER_ACTION, generate_approval_id
+from backend.agent.approval_card import build_approval_card
 from backend.agent.canonical import (
     canonical_json,
     decimal_to_cents,
@@ -28,7 +24,19 @@ from backend.agent.canonical import (
 from backend.agent.redaction import redact_invoice, redact_shipping
 from backend.agent.scripted import ScriptedProcurementAgent, SubmitFailureAction
 from backend.agent.state_machine import TaskState, run_status_for, validate_transition
+from backend.agent.tool_gateway import (
+    ApprovalBinding,
+    GatewayRevalidationRejected,
+    GatewayRevalidationUnavailable,
+    ToolGateway,
+    ToolGatewayError,
+)
 from backend.app import audit
+from backend.app.approval_cards import (
+    approval_card_for,
+    card_json_for,
+    sync_card_decision,
+)
 from backend.app.config import Settings
 from backend.app.db import write_guard
 from backend.app.demo_auth import DemoUser
@@ -41,6 +49,8 @@ from backend.app.fixture_client import (
 from backend.app.models import Approval, AuditEvent, Run, Step
 from backend.app.redis_client import RateLimiter
 from backend.app.schemas import CreateRunRequest
+
+logger = logging.getLogger("procurepilot.backend.service")
 
 _SAFE_FIXTURE_EXTRA_KEYS = (
     "current_quote_version",
@@ -84,11 +94,101 @@ class ProcurementService:
         self.rate_limiter = rate_limiter
         self.clock = clock or time.time
         self.agent = agent or ScriptedProcurementAgent()
+        self.tool_gateway = ToolGateway(
+            fixture=fixture_client,
+            signing_secret=settings.approval_signing_secret,
+            clock=self.clock,
+        )
+        self.runtime_gate: Any | None = None
 
     @contextmanager
     def _write_session(self) -> Iterator[Session]:
         with write_guard(self.engine), self.session_factory() as session:
             yield session
+
+    def _approval_binding(self, approval: Approval) -> ApprovalBinding:
+        return ApprovalBinding(
+            approval_id=approval.approval_id,
+            run_id=approval.run_id,
+            action=approval.action,
+            payload_hash=approval.payload_hash,
+            quote_version=int(approval.quote_version),
+            amount_cents=int(approval.amount_cents),
+            expires_at=int(approval.expires_at),
+            approver_id=approval.approver_id,
+            decision=approval.decision,
+            jti=approval.jti,
+            jti_consumed_at=approval.jti_consumed_at,
+        )
+
+    def _approval_card(self, approval: Approval, run: Run | None = None) -> dict[str, Any]:
+        return approval_card_for(approval, run)
+
+    def _association_details(
+        self,
+        details: dict[str, Any],
+        *,
+        approval: Approval | None = None,
+        draft: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        merged = dict(details)
+        if approval is not None:
+            merged.setdefault("approval_id", approval.approval_id)
+            merged.setdefault("payload_hash", approval.payload_hash)
+            merged.setdefault("quote_version", approval.quote_version)
+            if approval.jti is not None:
+                merged.setdefault("jti", approval.jti)
+        if isinstance(draft, dict):
+            for key in (
+                "draft_id",
+                "idempotency_key",
+                "merchant_id",
+                "sku",
+                "qty",
+                "payload_hash",
+                "quote_version",
+            ):
+                value = draft.get(key)
+                if value is not None:
+                    merged.setdefault(key, value)
+        return merged
+
+    def _sync_runtime_gate_for_approval(self, approval_id: str) -> None:
+        coordinator = self.runtime_gate
+        if coordinator is None:
+            return
+        try:
+            with self.session_factory() as session:
+                approval = session.get(Approval, approval_id)
+                run = session.get(Run, approval.run_id) if approval is not None else None
+            if approval is None or run is None:
+                return
+            if approval.decision == "stale":
+                return
+            if approval.decision == "approved":
+                if run.task_state not in {
+                    TaskState.AWAITING_PAYMENT.value,
+                    TaskState.COMPLETED.value,
+                }:
+                    return
+                decision = "approved"
+            elif approval.decision == "rejected":
+                decision = "rejected"
+            elif approval.decision == "failed":
+                decision = "failed"
+            else:
+                return
+            coordinator.resume_approval_gate_after_decision(
+                run_id=run.run_id,
+                approval_id=approval_id,
+                decision=decision,
+                reason=approval.reason,
+            )
+        except Exception:
+            logger.warning(
+                "runtime approval gate sync failed",
+                extra={"approval_id": approval_id},
+            )
 
     # ------------------------------------------------------------------ helpers
     def _transition_run(
@@ -207,6 +307,7 @@ class ProcurementService:
             "decision": approval.decision,
             "jti": approval.jti,
             "reason": approval.reason,
+            "jti_consumed_at": approval.jti_consumed_at,
             "expires_at": approval.expires_at,
             "decided_at": approval.decided_at,
             "created_at": approval.created_at,
@@ -265,6 +366,7 @@ class ProcurementService:
             "approval_id": approval.approval_id,
             "approval_decision": approval.decision,
             "approver_id": approval.approver_id,
+            "approval_card": self._approval_card(approval, run),
             "order": result.get("order"),
             "replayed": replayed,
         }
@@ -284,6 +386,7 @@ class ProcurementService:
             "approval_id": approval.approval_id,
             "approval_decision": approval.decision,
             "approver_id": approval.approver_id,
+            "approval_card": self._approval_card(approval, run),
             "reason": approval.reason,
             "replayed": replayed,
         }
@@ -335,6 +438,7 @@ class ProcurementService:
         if approval.decision == "approved":
             approval.decision = "failed"
             approval.reason = reason
+            sync_card_decision(approval)
 
     def _approval_failed_error(
         self,
@@ -446,13 +550,18 @@ class ProcurementService:
                 payload=step_payload or {"error_type": error_type, "stage": stage},
                 duration_ms=duration_ms,
             )
+            draft_snapshot = self._result(run).get("draft")
             audit.append_audit(
                 session,
                 run_id=run_id,
                 event_type="run_failed",
                 actor=actor,
                 payload_hash=payload_hash or approval.payload_hash,
-                details=details,
+                details=self._association_details(
+                    details,
+                    approval=approval,
+                    draft=draft_snapshot if isinstance(draft_snapshot, dict) else None,
+                ),
             )
             session.commit()
             return False, self._run_summary(run)
@@ -488,9 +597,15 @@ class ProcurementService:
                 TaskState.AWAITING_PAYMENT.value,
                 TaskState.COMPLETED.value,
             }:
+                changed = False
                 if result.get("order") is None:
                     result["order"] = order_summary
                     self._set_result(run, result)
+                    changed = True
+                if approval.jti_consumed_at is None:
+                    approval.jti_consumed_at = now_iso()
+                    changed = True
+                if changed:
                     session.commit()
                 return self._approve_payload(approval, run, replayed=True)
             original_state = TaskState(run.task_state)
@@ -530,6 +645,8 @@ class ProcurementService:
             self._transition_run(
                 session, run, TaskState.AWAITING_PAYMENT, stop_reason="awaiting_payment"
             )
+            if approval.jti_consumed_at is None:
+                approval.jti_consumed_at = now_iso()
             result["order"] = order_summary
             self._set_result(run, result)
             self._append_step(
@@ -544,6 +661,13 @@ class ProcurementService:
             final_details = dict(audit_details)
             if event_type == "order_reconciled" and "reconciled_from" not in final_details:
                 final_details["reconciled_from"] = reconciled_from or original_state.value
+            final_details = self._association_details(
+                final_details,
+                approval=approval,
+                draft=self._result(run).get("draft")
+                if isinstance(self._result(run).get("draft"), dict)
+                else None,
+            )
             audit.append_audit(
                 session,
                 run_id=run_id,
@@ -592,6 +716,8 @@ class ProcurementService:
                 "approval_id": approval_id,
                 "jti": approval.jti,
                 "idempotency_key": idempotency_key,
+                "quote_version": approval.quote_version,
+                "payload_hash": approval.payload_hash,
                 "error_type": "fixture_unavailable",
                 "timeout": timeout,
             }
@@ -838,6 +964,30 @@ class ProcurementService:
                 },
                 duration_ms=draft_ms,
             )
+            redacted_shipping = redact_shipping(plan["shipping"])
+            redacted_invoice = redact_invoice(plan["invoice"])
+            created_at = now_iso()
+            source_url = (
+                f"{self.settings.fixture_base_url.rstrip('/')}/"
+                f"{draft_summary['merchant_id']}"
+            )
+            card = build_approval_card(
+                approval_id=approval_id,
+                run_id=run_id,
+                action=SUBMIT_ORDER_ACTION,
+                draft=draft_summary,
+                expires_at=expires_at,
+                created_at=created_at,
+                requested_by=user.username,
+                shipping_redacted=redacted_shipping,
+                invoice_redacted=redacted_invoice,
+                source_urls=[source_url],
+                summary=(
+                    f"{draft_summary['sku']} x {draft_summary['qty']} at "
+                    f"{draft_summary['expected_total']} {draft_summary['currency']} "
+                    "(scripted draft)"
+                ),
+            )
             approval = Approval(
                 approval_id=approval_id,
                 run_id=run_id,
@@ -849,9 +999,11 @@ class ProcurementService:
                 decision="pending",
                 jti=None,
                 reason=None,
+                card_json=card_json_for(card),
+                jti_consumed_at=None,
                 expires_at=expires_at,
                 decided_at=None,
-                created_at=now_iso(),
+                created_at=created_at,
             )
             session.add(approval)
             session.flush()
@@ -866,6 +1018,7 @@ class ProcurementService:
                     "action": SUBMIT_ORDER_ACTION,
                     "payload_hash": payload_hash,
                     "quote_version": quote_version,
+                    "idempotency_key": draft_summary["idempotency_key"],
                     "amount": format_cents(amount_cents),
                     "expires_at": expires_at,
                 },
@@ -877,6 +1030,7 @@ class ProcurementService:
                 actor=actor,
                 payload_hash=payload_hash,
                 details={
+                    "approval_id": approval_id,
                     "draft_id": draft_summary["draft_id"],
                     "merchant_id": draft_summary["merchant_id"],
                     "sku": draft_summary["sku"],
@@ -886,9 +1040,10 @@ class ProcurementService:
                     "expected_total": draft_summary["expected_total"],
                     "currency": draft_summary["currency"],
                     "quote_version": quote_version,
+                    "payload_hash": payload_hash,
                     "idempotency_key": draft_summary["idempotency_key"],
-                    "shipping": redact_shipping(plan["shipping"]),
-                    "invoice": redact_invoice(plan["invoice"]),
+                    "shipping": redacted_shipping,
+                    "invoice": redacted_invoice,
                 },
             )
             audit.append_audit(
@@ -900,8 +1055,13 @@ class ProcurementService:
                 details={
                     "approval_id": approval_id,
                     "action": SUBMIT_ORDER_ACTION,
+                    "draft_id": draft_summary["draft_id"],
+                    "merchant_id": draft_summary["merchant_id"],
+                    "sku": draft_summary["sku"],
+                    "qty": draft_summary["qty"],
                     "payload_hash": payload_hash,
                     "quote_version": quote_version,
+                    "idempotency_key": draft_summary["idempotency_key"],
                     "amount": format_cents(amount_cents),
                     "expires_at": expires_at,
                     "requester": user.username,
@@ -914,6 +1074,7 @@ class ProcurementService:
                 "run_status": run.run_status,
                 "stop_reason": run.stop_reason,
                 "approval_id": approval_id,
+                "approval_card": self._approval_card(approval, run),
                 "draft": draft_summary,
                 "approval": self._approval_summary(approval),
                 "created_at": run.created_at,
@@ -922,6 +1083,12 @@ class ProcurementService:
 
     # -------------------------------------------------------------------- approve
     def approve(self, *, user: DemoUser, approval_id: str) -> dict[str, Any]:
+        try:
+            return self._approve_impl(user=user, approval_id=approval_id)
+        finally:
+            self._sync_runtime_gate_for_approval(approval_id)
+
+    def _approve_impl(self, *, user: DemoUser, approval_id: str) -> dict[str, Any]:
         actor = f"demo:{user.username}"
         now = float(self.clock())
         recovery: dict[str, Any] | None = None
@@ -946,6 +1113,25 @@ class ProcurementService:
                 raise self._approval_failed_error(approval, run)
             if approval.decision == "rejected":
                 run_summary = self._run_summary(run)
+                if approval.reason == "approval_expired":
+                    raise AppError(
+                        409,
+                        "approval_expired",
+                        "approval window has expired; approval is rejected by default",
+                        retryable=False,
+                        suggested_fix="create a new run to obtain a fresh approval",
+                        extra={
+                            "approval_id": approval_id,
+                            "decision": "rejected",
+                            "approval_decision": "rejected",
+                            "reason": "approval_expired",
+                            "expires_at": approval.expires_at,
+                            "run_id": run.run_id,
+                            "task_state": run.task_state,
+                            "run_status": run.run_status,
+                        },
+                        body_extra={"run": run_summary},
+                    )
                 raise AppError(
                     409,
                     "approval_already_decided",
@@ -1075,6 +1261,7 @@ class ProcurementService:
             approval.reason = "approval_expired"
             approval.approver_id = user.username
             approval.decided_at = now_iso()
+            sync_card_decision(approval)
             self._transition_run(session, run, TaskState.REJECTED, stop_reason="approval_expired")
             self._append_step(
                 session,
@@ -1087,20 +1274,25 @@ class ProcurementService:
                     "expires_at": approval.expires_at,
                 },
             )
+            draft_snapshot = self._result(run).get("draft")
             audit.append_audit(
                 session,
                 run_id=run.run_id,
                 event_type="approval_rejected",
                 actor=actor,
                 payload_hash=approval.payload_hash,
-                details={
-                    "approval_id": approval_id,
-                    "action": approval.action,
-                    "approver_id": user.username,
-                    "decision": "rejected",
-                    "reason": "approval_expired",
-                    "expires_at": approval.expires_at,
-                },
+                details=self._association_details(
+                    {
+                        "approval_id": approval_id,
+                        "action": approval.action,
+                        "approver_id": user.username,
+                        "decision": "rejected",
+                        "reason": "approval_expired",
+                        "expires_at": approval.expires_at,
+                    },
+                    approval=approval,
+                    draft=draft_snapshot if isinstance(draft_snapshot, dict) else None,
+                ),
             )
             session.commit()
             run_summary = self._run_summary(run)
@@ -1133,24 +1325,39 @@ class ProcurementService:
                 "run has no draft snapshot for approval",
                 suggested_fix="inspect backend database state",
             )
-        jti = generate_jti()
+        try:
+            issued = self.tool_gateway.issue_token(
+                approval=self._approval_binding(approval),
+                run_state=run.task_state,
+                run_id=run.run_id,
+                draft=draft,
+                approver_id=user.username,
+                approver_role=user.role,
+                now=now,
+            )
+        except ToolGatewayError as exc:
+            raise AppError(
+                exc.status_code,
+                exc.error_type,
+                exc.message,
+                retryable=exc.retryable,
+                suggested_fix=exc.suggested_fix,
+                extra={
+                    "approval_id": approval_id,
+                    "run_id": run.run_id,
+                    "task_state": run.task_state,
+                    "run_status": run.run_status,
+                },
+                body_extra={"run": self._run_summary(run)},
+            ) from exc
+        jti = issued.jti
         expiry = int(approval.expires_at)
-        claims = build_approval_claims(
-            jti=jti,
-            run_id=run.run_id,
-            action=approval.action,
-            payload_hash=approval.payload_hash,
-            quote_version=approval.quote_version,
-            amount=format_cents(approval.amount_cents),
-            approver_id=user.username,
-            exp=expiry,
-        )
-        token = sign_approval_token(claims, self.settings.approval_signing_secret)
         approval.decision = "approved"
         approval.approver_id = user.username
         approval.jti = jti
         approval.decided_at = now_iso()
         approval.reason = None
+        sync_card_decision(approval)
         self._transition_run(
             session,
             run,
@@ -1171,6 +1378,7 @@ class ProcurementService:
                 "approver_id": user.username,
                 "payload_hash": approval.payload_hash,
                 "quote_version": approval.quote_version,
+                "idempotency_key": draft.get("idempotency_key"),
                 "amount": format_cents(approval.amount_cents),
                 "expires_at": expiry,
             },
@@ -1185,6 +1393,8 @@ class ProcurementService:
                 "approval_id": approval_id,
                 "jti": jti,
                 "action": approval.action,
+                "draft_id": draft.get("draft_id"),
+                "idempotency_key": draft.get("idempotency_key"),
                 "payload_hash": approval.payload_hash,
                 "quote_version": approval.quote_version,
                 "amount": format_cents(approval.amount_cents),
@@ -1201,7 +1411,7 @@ class ProcurementService:
             "merchant_id": str(draft.get("merchant_id") or ""),
             "quote_version": int(approval.quote_version),
             "expected_total": format_cents(approval.amount_cents),
-            "token": token,
+            "token": issued.token,
         }
 
     def _recover_approved_approval(
@@ -1407,17 +1617,75 @@ class ProcurementService:
                         },
                         body_extra={"run": run_summary},
                     ) from exc
-                claims = build_approval_claims(
-                    jti=jti,
-                    run_id=run_id,
-                    action=action,
-                    payload_hash=payload_hash,
-                    quote_version=quote_version,
-                    amount=format_cents(amount_cents),
-                    approver_id=approver_id,
-                    exp=int(expires_at),
-                )
-                token = sign_approval_token(claims, self.settings.approval_signing_secret)
+                with self.session_factory() as session:
+                    approval_row = session.get(Approval, approval_id)
+                if approval_row is None:
+                    raise AppError(
+                        500, "approval_state_corrupt", "approval missing"
+                    ) from exc
+                recovery_draft = {
+                    "draft_id": draft_id,
+                    "idempotency_key": idempotency_key,
+                    "merchant_id": merchant_id,
+                    "payload_hash": payload_hash,
+                    "quote_version": quote_version,
+                    "expected_total": format_cents(amount_cents),
+                }
+                try:
+                    issued = self.tool_gateway.resign_recovery_token(
+                        approval=self._approval_binding(approval_row),
+                        run_id=run_id,
+                        draft=recovery_draft,
+                        approver_id=approver_id,
+                        now=now,
+                    )
+                except ToolGatewayError as gateway_exc:
+                    already, run_summary = self._fail_execution_run(
+                        run_id=run_id,
+                        approval_id=approval_id,
+                        actor="tool_gateway",
+                        error_type=gateway_exc.error_type,
+                        approval_reason=gateway_exc.error_type,
+                        stage="replay_recovery",
+                        step_node="tool_gateway",
+                        step_action="reconcile_order",
+                        step_status="error",
+                        details={
+                            "stage": "replay_recovery",
+                            "error_type": gateway_exc.error_type,
+                            "approval_id": approval_id,
+                            "idempotency_key": idempotency_key,
+                            "quote_version": quote_version,
+                            "payload_hash": payload_hash,
+                            "reason": gateway_exc.error_type,
+                        },
+                        step_payload={
+                            "idempotency_key": idempotency_key,
+                            "error_type": gateway_exc.error_type,
+                            "read_only": True,
+                            "replay_recovery": True,
+                        },
+                    )
+                    if already:
+                        return self._current_approve_payload(
+                            run_id=run_id, approval_id=approval_id, replayed=True
+                        )
+                    raise AppError(
+                        gateway_exc.status_code,
+                        gateway_exc.error_type,
+                        gateway_exc.message,
+                        retryable=gateway_exc.retryable,
+                        suggested_fix=gateway_exc.suggested_fix,
+                        extra={
+                            "run_id": run_id,
+                            "task_state": "failed",
+                            "run_status": "failed",
+                            "approval_id": approval_id,
+                            "approval_decision": "failed",
+                            "idempotency_key": idempotency_key,
+                        },
+                        body_extra={"run": run_summary},
+                    ) from gateway_exc
                 return self._submit_and_verify(
                     run_id=run_id,
                     approval_id=approval_id,
@@ -1426,7 +1694,7 @@ class ProcurementService:
                     merchant_id=merchant_id,
                     quote_version=quote_version,
                     expected_total=format_cents(amount_cents),
-                    token=token,
+                    token=issued.token,
                 )
             return self._record_reconcile_failure_and_raise(
                 run_id=run_id,
@@ -1543,15 +1811,91 @@ class ProcurementService:
         token: str,
     ) -> dict[str, Any]:
         submit_started = time.monotonic()
+        with self.session_factory() as session:
+            approval_row = session.get(Approval, approval_id)
+            run_row = session.get(Run, run_id)
+        if approval_row is None or run_row is None:
+            raise AppError(500, "approval_state_corrupt", "run/approval missing")
+        result_draft = self._result(run_row).get("draft")
+        draft_snapshot: dict[str, Any] = (
+            dict(result_draft) if isinstance(result_draft, dict) else {}
+        )
+        if not draft_snapshot:
+            draft_snapshot = {
+                "draft_id": draft_id,
+                "idempotency_key": idempotency_key,
+                "merchant_id": merchant_id,
+                "payload_hash": approval_row.payload_hash,
+                "quote_version": quote_version,
+                "expected_total": expected_total,
+            }
         try:
-            order = self.fixture_client.create_order(
-                {
-                    "draft_id": draft_id,
-                    "quote_version": quote_version,
-                    "expected_total": expected_total,
-                    "idempotency_key": idempotency_key,
-                    "approval_token": token,
-                }
+            order = self.tool_gateway.submit_order(
+                token=token,
+                approval=self._approval_binding(approval_row),
+                run_id=run_id,
+                approver_id=approval_row.approver_id or "",
+                draft=draft_snapshot,
+                now=float(self.clock()),
+            )
+        except GatewayRevalidationRejected as exc:
+            result = exc.result
+            if result.error_type in {"price_changed", "quote_version_mismatch"}:
+                synthetic = FixtureErrorResponse(
+                    409,
+                    result.error_type,
+                    result.message,
+                    suggested_fix=(
+                        "re-observe the current quote and request a new approval token"
+                    ),
+                    extra=result.extra,
+                )
+                return self._handle_stale_quote(
+                    run_id=run_id,
+                    approval_id=approval_id,
+                    draft_id=draft_id,
+                    idempotency_key=idempotency_key,
+                    error=synthetic,
+                    stage="pre_submit_revalidation",
+                )
+            synthetic = FixtureErrorResponse(
+                404 if result.error_type == "draft_not_found" else 409,
+                result.error_type or "revalidation_failed",
+                result.message or "draft revalidation failed",
+                suggested_fix="create a new draft and approval",
+                extra=result.extra,
+            )
+            return self._handle_submit_failure(
+                run_id=run_id,
+                approval_id=approval_id,
+                draft_id=draft_id,
+                idempotency_key=idempotency_key,
+                error=synthetic,
+                duration_ms=int((time.monotonic() - submit_started) * 1000),
+            )
+        except GatewayRevalidationUnavailable as exc:
+            return self._handle_revalidation_unavailable(
+                run_id=run_id,
+                approval_id=approval_id,
+                idempotency_key=idempotency_key,
+                timeout=exc.timeout,
+                duration_ms=int((time.monotonic() - submit_started) * 1000),
+            )
+        except ToolGatewayError as exc:
+            synthetic = FixtureErrorResponse(
+                exc.status_code,
+                exc.error_type,
+                exc.message,
+                retryable=exc.retryable,
+                suggested_fix=exc.suggested_fix,
+            )
+            return self._handle_submit_failure(
+                run_id=run_id,
+                approval_id=approval_id,
+                draft_id=draft_id,
+                idempotency_key=idempotency_key,
+                error=synthetic,
+                duration_ms=int((time.monotonic() - submit_started) * 1000),
             )
         except FixtureErrorResponse as exc:
             action = self.agent.classify_submit_failure(exc.status_code, exc.error_type)
@@ -1604,6 +1948,105 @@ class ProcurementService:
             submit_duration_ms=int((time.monotonic() - submit_started) * 1000),
         )
 
+    def _handle_revalidation_unavailable(
+        self,
+        *,
+        run_id: str,
+        approval_id: str,
+        idempotency_key: str,
+        timeout: bool,
+        duration_ms: int,
+    ) -> dict[str, Any]:
+        with self._write_session() as session:
+            run = session.execute(
+                select(Run).where(Run.run_id == run_id).with_for_update()
+            ).scalar_one_or_none()
+            approval = session.execute(
+                select(Approval).where(Approval.approval_id == approval_id).with_for_update()
+            ).scalar_one_or_none()
+            if run is None or approval is None:
+                raise AppError(500, "approval_state_corrupt", "run/approval missing")
+            if run.task_state in {
+                TaskState.AWAITING_PAYMENT.value,
+                TaskState.COMPLETED.value,
+            }:
+                return self._approve_payload(approval, run, replayed=True)
+            state = TaskState(run.task_state)
+            if state not in {
+                TaskState.EXECUTING,
+                TaskState.RECONCILING,
+                TaskState.UNKNOWN,
+            }:
+                raise AppError(
+                    409,
+                    "run_state_conflict",
+                    f"cannot revalidate draft from state {state.value}",
+                    extra={
+                        "run_id": run_id,
+                        "task_state": state.value,
+                        "approval_id": approval_id,
+                    },
+                    body_extra={"run": self._run_summary(run)},
+                )
+            self._append_step(
+                session,
+                run_id,
+                node="tool_gateway",
+                action="revalidate_draft",
+                status="error",
+                payload={
+                    "approval_id": approval_id,
+                    "idempotency_key": idempotency_key,
+                    "error_type": "fixture_unavailable",
+                    "timeout": timeout,
+                    "read_only": True,
+                },
+                duration_ms=duration_ms,
+            )
+            audit.append_audit(
+                session,
+                run_id=run_id,
+                event_type="reconcile_failed",
+                actor="tool_gateway",
+                payload_hash=approval.payload_hash,
+                details=self._association_details(
+                    {
+                        "approval_id": approval_id,
+                        "idempotency_key": idempotency_key,
+                        "error_type": "fixture_unavailable",
+                        "timeout": timeout,
+                        "stage": "pre_submit_revalidation",
+                        "read_only": True,
+                    },
+                    approval=approval,
+                ),
+            )
+            session.commit()
+            run_summary = self._run_summary(run)
+            task_state = run.task_state
+            run_status = run.run_status
+            approval_decision = approval.decision
+        raise AppError(
+            503,
+            "fixture_unavailable",
+            "fixture service is unavailable during pre-submit draft revalidation; "
+            "no order was submitted",
+            retryable=True,
+            suggested_fix=(
+                "retry approve after fixture recovers; reconciliation/revalidation is "
+                "read-only and no order was submitted"
+            ),
+            extra={
+                "run_id": run_id,
+                "task_state": task_state,
+                "run_status": run_status,
+                "approval_id": approval_id,
+                "approval_decision": approval_decision,
+                "idempotency_key": idempotency_key,
+            },
+            body_extra={"run": run_summary},
+        )
+
     def _handle_stale_quote(
         self,
         *,
@@ -1612,6 +2055,7 @@ class ProcurementService:
         draft_id: str,
         idempotency_key: str,
         error: FixtureErrorResponse,
+        stage: str | None = None,
     ) -> dict[str, Any]:
         safe_extra = _safe_fixture_extra(error.extra)
         with self._write_session() as session:
@@ -1658,6 +2102,7 @@ class ProcurementService:
                 approval.decision = "stale"
                 approval.reason = error.error_type
                 approval.decided_at = now_iso()
+                sync_card_decision(approval)
                 self._transition_run(
                     session,
                     run,
@@ -1665,19 +2110,25 @@ class ProcurementService:
                     quote_revalidation_failed=True,
                     stop_reason=error.error_type,
                 )
+                stale_step_payload: dict[str, Any] = {
+                    "error_type": error.error_type,
+                    "status_code": error.status_code,
+                    "draft_id": draft_id,
+                    "idempotency_key": idempotency_key,
+                    "approval_id": approval_id,
+                    "quote_version": approval.quote_version,
+                    "payload_hash": approval.payload_hash,
+                    **safe_extra,
+                }
+                if stage is not None:
+                    stale_step_payload["stage"] = stage
                 self._append_step(
                     session,
                     run_id,
                     node="tool_gateway",
                     action="submit_order",
                     status="error",
-                    payload={
-                        "error_type": error.error_type,
-                        "status_code": error.status_code,
-                        "draft_id": draft_id,
-                        "idempotency_key": idempotency_key,
-                        **safe_extra,
-                    },
+                    payload=stale_step_payload,
                 )
                 self._append_step(
                     session,
@@ -1685,28 +2136,39 @@ class ProcurementService:
                     node="scripted_agent",
                     action="await_user_reconfirmation",
                     status="ok",
-                    payload={"reason": error.error_type, "approval_id": approval_id},
+                    payload={
+                        "reason": error.error_type,
+                        "approval_id": approval_id,
+                        "idempotency_key": idempotency_key,
+                        "quote_version": approval.quote_version,
+                    },
                 )
                 event_type = (
                     "price_changed"
                     if error.error_type == "price_changed"
                     else "quote_version_mismatch"
                 )
+                stale_details: dict[str, Any] = {
+                    "approval_id": approval_id,
+                    "jti": approval.jti,
+                    "error_type": error.error_type,
+                    "draft_id": draft_id,
+                    "idempotency_key": idempotency_key,
+                    "quote_version": approval.quote_version,
+                    "payload_hash": approval.payload_hash,
+                    "amount": format_cents(approval.amount_cents),
+                    "decision": "stale",
+                    **safe_extra,
+                }
+                if stage is not None:
+                    stale_details["stage"] = stage
                 audit.append_audit(
                     session,
                     run_id=run_id,
                     event_type=event_type,
                     actor="tool_gateway",
                     payload_hash=approval.payload_hash,
-                    details={
-                        "approval_id": approval_id,
-                        "jti": approval.jti,
-                        "error_type": error.error_type,
-                        "quote_version": approval.quote_version,
-                        "amount": format_cents(approval.amount_cents),
-                        "decision": "stale",
-                        **safe_extra,
-                    },
+                    details=self._association_details(stale_details, approval=approval),
                 )
                 session.commit()
             run_summary = self._run_summary(run)
@@ -1723,6 +2185,7 @@ class ProcurementService:
                 "run_status": "paused",
                 "approval_id": approval_id,
                 "approval_decision": "stale",
+                "approval_card": self._approval_card(approval, None),
             },
             body_extra={"run": run_summary},
         )
@@ -2148,8 +2611,11 @@ class ProcurementService:
             submit_unknown_step = {
                 "error_type": cause,
                 "status_code": submit_detail_status,
+                "approval_id": approval_id,
                 "draft_id": draft_id,
                 "idempotency_key": idempotency_key,
+                "quote_version": approval.quote_version,
+                "payload_hash": approval.payload_hash,
                 "timeout": submit_timeout,
                 "auto_resubmit": False,
             }
@@ -2160,6 +2626,8 @@ class ProcurementService:
                 "status_code": submit_detail_status,
                 "draft_id": draft_id,
                 "idempotency_key": idempotency_key,
+                "quote_version": approval.quote_version,
+                "payload_hash": approval.payload_hash,
                 "timeout": submit_timeout,
                 "auto_resubmit": False,
             }
@@ -2410,6 +2878,18 @@ class ProcurementService:
         approval_id: str,
         reason: str | None,
     ) -> dict[str, Any]:
+        try:
+            return self._reject_impl(user=user, approval_id=approval_id, reason=reason)
+        finally:
+            self._sync_runtime_gate_for_approval(approval_id)
+
+    def _reject_impl(
+        self,
+        *,
+        user: DemoUser,
+        approval_id: str,
+        reason: str | None,
+    ) -> dict[str, Any]:
         actor = f"demo:{user.username}"
         with self._write_session() as session:
             approval = session.execute(
@@ -2478,7 +2958,10 @@ class ProcurementService:
             approval.approver_id = user.username
             approval.decided_at = now_iso()
             approval.reason = clean_reason
+            sync_card_decision(approval)
             self._transition_run(session, run, TaskState.REJECTED, stop_reason="approval_rejected")
+            draft_snapshot = self._result(run).get("draft")
+            draft_assoc = draft_snapshot if isinstance(draft_snapshot, dict) else None
             self._append_step(
                 session,
                 run.run_id,
@@ -2489,6 +2972,11 @@ class ProcurementService:
                     "approval_id": approval_id,
                     "approver_id": user.username,
                     "reason": clean_reason,
+                    "payload_hash": approval.payload_hash,
+                    "quote_version": approval.quote_version,
+                    "idempotency_key": draft_assoc.get("idempotency_key")
+                    if draft_assoc
+                    else None,
                 },
             )
             audit.append_audit(
@@ -2497,19 +2985,466 @@ class ProcurementService:
                 event_type="approval_rejected",
                 actor=actor,
                 payload_hash=approval.payload_hash,
-                details={
-                    "approval_id": approval_id,
-                    "action": approval.action,
-                    "approver_id": user.username,
-                    "decision": "rejected",
-                    "reason": clean_reason,
-                },
+                details=self._association_details(
+                    {
+                        "approval_id": approval_id,
+                        "action": approval.action,
+                        "approver_id": user.username,
+                        "decision": "rejected",
+                        "reason": clean_reason,
+                    },
+                    approval=approval,
+                    draft=draft_assoc,
+                ),
             )
             session.commit()
             return self._reject_payload(approval, run, replayed=False)
 
+    # --------------------------------------------------------- lazy expiry / queries
+    def _latest_approval(self, session: Session, run_id: str) -> Approval | None:
+        return session.scalars(
+            select(Approval)
+            .where(Approval.run_id == run_id)
+            .order_by(Approval.created_at.desc(), Approval.approval_id.desc())
+            .limit(1)
+        ).one_or_none()
+
+    def _settle_expired_approval(self, approval_id: str) -> bool:
+        now = float(self.clock())
+        with self.session_factory() as session:
+            candidate = session.get(Approval, approval_id)
+            if (
+                candidate is None
+                or candidate.decision != "pending"
+                or now < float(candidate.expires_at)
+            ):
+                return False
+        settled = False
+        try:
+            with self._write_session() as session:
+                approval = session.execute(
+                    select(Approval)
+                    .where(Approval.approval_id == approval_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if (
+                    approval is None
+                    or approval.decision != "pending"
+                    or now < float(approval.expires_at)
+                ):
+                    return False
+                run = session.execute(
+                    select(Run).where(Run.run_id == approval.run_id).with_for_update()
+                ).scalar_one_or_none()
+                if run is None or run.task_state != TaskState.AWAITING_APPROVAL.value:
+                    return False
+                approval.decision = "rejected"
+                approval.reason = "approval_expired"
+                approval.decided_at = now_iso()
+                sync_card_decision(approval)
+                self._transition_run(
+                    session, run, TaskState.REJECTED, stop_reason="approval_expired"
+                )
+                draft_snapshot = self._result(run).get("draft")
+                draft_assoc = (
+                    draft_snapshot if isinstance(draft_snapshot, dict) else None
+                )
+                self._append_step(
+                    session,
+                    run.run_id,
+                    node="approval_gate",
+                    action="approval_timeout",
+                    status="expired",
+                    payload={
+                        "approval_id": approval_id,
+                        "expires_at": approval.expires_at,
+                        "reason": "approval_expired",
+                        "decision": "rejected",
+                        "payload_hash": approval.payload_hash,
+                        "quote_version": approval.quote_version,
+                        "idempotency_key": draft_assoc.get("idempotency_key")
+                        if draft_assoc
+                        else None,
+                    },
+                )
+                audit.append_audit(
+                    session,
+                    run_id=run.run_id,
+                    event_type="approval_rejected",
+                    actor="system:approval_timeout",
+                    payload_hash=approval.payload_hash,
+                    details=self._association_details(
+                        {
+                            "approval_id": approval_id,
+                            "action": approval.action,
+                            "decision": "rejected",
+                            "reason": "approval_expired",
+                            "expires_at": approval.expires_at,
+                            "decided_by": "timeout_default_deny",
+                        },
+                        approval=approval,
+                        draft=draft_assoc,
+                    ),
+                )
+                session.commit()
+                settled = True
+        except Exception:
+            logger.warning(
+                "lazy approval expiry settlement failed",
+                extra={"approval_id": approval_id},
+            )
+            return False
+        if settled:
+            self._sync_runtime_gate_for_approval(approval_id)
+        return settled
+
+    def _maybe_settle_expired_for_run(self, run_id: str) -> None:
+        now = float(self.clock())
+        with self.session_factory() as session:
+            run = session.get(Run, run_id)
+            if run is None:
+                return
+            approval = self._latest_approval(session, run_id)
+            if (
+                approval is None
+                or approval.decision != "pending"
+                or now < float(approval.expires_at)
+            ):
+                return
+            candidate_id = approval.approval_id
+        self._settle_expired_approval(candidate_id)
+
+    def reconfirm_run(self, *, user: DemoUser, run_id: str) -> dict[str, Any]:
+        actor = f"demo:{user.username}"
+        with self._write_session() as session:
+            run = session.execute(
+                select(Run).where(Run.run_id == run_id).with_for_update()
+            ).scalar_one_or_none()
+            if run is None:
+                raise AppError(
+                    404,
+                    "run_not_found",
+                    f"run {run_id} was not found",
+                    suggested_fix="check run_id",
+                )
+            approval = session.execute(
+                select(Approval)
+                .where(Approval.run_id == run_id)
+                .order_by(Approval.created_at.desc(), Approval.approval_id.desc())
+                .limit(1)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if (
+                approval is None
+                or approval.decision != "stale"
+                or run.task_state != TaskState.AWAITING_USER_CONFIRMATION.value
+            ):
+                raise AppError(
+                    409,
+                    "run_state_conflict",
+                    "run can only be reconfirmed when the latest approval is stale and "
+                    "the run is awaiting_user_confirmation",
+                    retryable=False,
+                    suggested_fix="inspect run/approval state; only stale quotes can be reconfirmed",
+                    extra={
+                        "run_id": run_id,
+                        "task_state": run.task_state,
+                        "approval_id": approval.approval_id
+                        if approval is not None
+                        else None,
+                        "approval_decision": approval.decision
+                        if approval is not None
+                        else None,
+                        "required_approval_decision": "stale",
+                        "required_task_state": "awaiting_user_confirmation",
+                    },
+                    body_extra={"run": self._run_summary(run)},
+                )
+            result = self._result(run)
+            old_draft = result.get("draft")
+            if (
+                not isinstance(old_draft, dict)
+                or not isinstance(old_draft.get("draft_id"), str)
+                or not old_draft["draft_id"]
+            ):
+                raise AppError(
+                    409,
+                    "run_state_conflict",
+                    "run has no draft snapshot to reconfirm",
+                    retryable=False,
+                    suggested_fix="create a new run",
+                    extra={
+                        "run_id": run_id,
+                        "task_state": run.task_state,
+                        "approval_id": approval.approval_id,
+                        "reason": "draft_missing",
+                    },
+                    body_extra={"run": self._run_summary(run)},
+                )
+            old_approval_id = approval.approval_id
+            old_approval = approval
+            old_draft_id = str(old_draft["draft_id"])
+            try:
+                reconfirmed_raw = self.fixture_client.reconfirm_draft(old_draft_id)
+            except FixtureErrorResponse as exc:
+                safe_extra = _safe_fixture_extra(exc.extra)
+                status_code = 409 if 400 <= exc.status_code < 500 else 502
+                error_type = (
+                    exc.error_type if status_code == 409 else "reconfirm_failed"
+                )
+                raise AppError(
+                    status_code,
+                    error_type,
+                    exc.message,
+                    retryable=exc.retryable,
+                    suggested_fix=exc.suggested_fix,
+                    extra={
+                        **safe_extra,
+                        "run_id": run_id,
+                        "task_state": run.task_state,
+                        "approval_id": old_approval_id,
+                        "reason": "fixture_rejected",
+                        "fixture_status_code": exc.status_code,
+                    },
+                    body_extra={"run": self._run_summary(run)},
+                ) from exc
+            except FixtureUnavailableError as exc:
+                raise AppError(
+                    503,
+                    "fixture_unavailable",
+                    "fixture service is unavailable while reconfirming the draft",
+                    retryable=True,
+                    suggested_fix="retry reconfirm after fixture recovers",
+                    extra={
+                        "run_id": run_id,
+                        "task_state": run.task_state,
+                        "approval_id": old_approval_id,
+                        "timeout": exc.timeout,
+                        "reason": "fixture_unavailable",
+                    },
+                    body_extra={"run": self._run_summary(run)},
+                ) from exc
+            try:
+                new_summary = self._draft_summary(reconfirmed_raw)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AppError(
+                    502,
+                    "reconfirm_failed",
+                    "fixture returned an invalid reconfirmed draft response",
+                    retryable=False,
+                    suggested_fix="inspect fixture service and retry",
+                    extra={
+                        "run_id": run_id,
+                        "task_state": run.task_state,
+                        "approval_id": old_approval_id,
+                        "reason": "invalid_draft_response",
+                    },
+                    body_extra={"run": self._run_summary(run)},
+                ) from exc
+            new_approval_id = generate_approval_id()
+            new_payload_hash = new_summary["payload_hash"]
+            new_quote_version = int(new_summary["quote_version"])
+            new_amount_cents = decimal_to_cents(new_summary["expected_total"])
+            expires_at = int(self.clock()) + self.settings.approval_timeout_seconds
+            created_at = now_iso()
+            old_card = self._approval_card(old_approval, run)
+            old_shipping = old_card.get("shipping")
+            old_invoice = old_card.get("invoice")
+            old_page = old_card.get("page_summary")
+            page_map: dict[str, Any] = old_page if isinstance(old_page, dict) else {}
+            source_urls = page_map.get("source_urls")
+            snapshot_versions = page_map.get("snapshot_versions")
+            product_name = old_card.get("product_name")
+            merchant_name = old_card.get("merchant_name")
+            source_url = old_card.get("source_url")
+            card = build_approval_card(
+                approval_id=new_approval_id,
+                run_id=run_id,
+                action=SUBMIT_ORDER_ACTION,
+                draft=new_summary,
+                expires_at=expires_at,
+                created_at=created_at,
+                requested_by=user.username,
+                product_name=product_name if isinstance(product_name, str) else None,
+                merchant_name=merchant_name if isinstance(merchant_name, str) else None,
+                shipping_redacted=old_shipping if isinstance(old_shipping, dict) else None,
+                invoice_redacted=old_invoice if isinstance(old_invoice, dict) else None,
+                source_urls=[str(item) for item in source_urls]
+                if isinstance(source_urls, list)
+                else None,
+                observed_at=page_map.get("observed_at")
+                if isinstance(page_map.get("observed_at"), str)
+                else None,
+                observation_hash=page_map.get("observation_hash")
+                if isinstance(page_map.get("observation_hash"), str)
+                else None,
+                snapshot_versions=snapshot_versions
+                if isinstance(snapshot_versions, dict)
+                else None,
+                source_url=source_url if isinstance(source_url, str) else None,
+            )
+            result["draft"] = new_summary
+            result["approval_id"] = new_approval_id
+            result["previous_approval_id"] = old_approval_id
+            result["previous_draft_id"] = old_draft_id
+            result["order"] = result.get("order")
+            self._set_result(run, result)
+            new_approval = Approval(
+                approval_id=new_approval_id,
+                run_id=run_id,
+                action=SUBMIT_ORDER_ACTION,
+                payload_hash=new_payload_hash,
+                quote_version=new_quote_version,
+                amount_cents=new_amount_cents,
+                approver_id=None,
+                decision="pending",
+                jti=None,
+                reason=None,
+                card_json=card_json_for(card),
+                jti_consumed_at=None,
+                expires_at=expires_at,
+                decided_at=None,
+                created_at=created_at,
+            )
+            session.add(new_approval)
+            session.flush()
+            self._transition_run(
+                session,
+                run,
+                TaskState.AWAITING_APPROVAL,
+                stop_reason="awaiting_approval",
+            )
+            self._append_step(
+                session,
+                run_id,
+                node="tool_gateway",
+                action="draft_reconfirmed",
+                status="ok",
+                payload={
+                    "approval_id": new_approval_id,
+                    "previous_approval_id": old_approval_id,
+                    "draft_id": new_summary["draft_id"],
+                    "previous_draft_id": old_draft_id,
+                    "merchant_id": new_summary["merchant_id"],
+                    "sku": new_summary["sku"],
+                    "qty": new_summary["qty"],
+                    "unit_price": new_summary["unit_price"],
+                    "shipping_fee": new_summary["shipping_fee"],
+                    "expected_total": new_summary["expected_total"],
+                    "currency": new_summary["currency"],
+                    "quote_version": new_quote_version,
+                    "payload_hash": new_payload_hash,
+                    "idempotency_key": new_summary["idempotency_key"],
+                },
+            )
+            self._append_step(
+                session,
+                run_id,
+                node="approval_gate",
+                action="request_approval",
+                status="pending",
+                payload={
+                    "approval_id": new_approval_id,
+                    "action": SUBMIT_ORDER_ACTION,
+                    "draft_id": new_summary["draft_id"],
+                    "merchant_id": new_summary["merchant_id"],
+                    "sku": new_summary["sku"],
+                    "qty": new_summary["qty"],
+                    "amount": format_cents(new_amount_cents),
+                    "payload_hash": new_payload_hash,
+                    "quote_version": new_quote_version,
+                    "idempotency_key": new_summary["idempotency_key"],
+                    "expires_at": expires_at,
+                    "approval_card": card,
+                },
+            )
+            audit.append_audit(
+                session,
+                run_id=run_id,
+                event_type="draft_reconfirmed",
+                actor=actor,
+                payload_hash=new_payload_hash,
+                details=self._association_details(
+                    {
+                        "approval_id": new_approval_id,
+                        "previous_approval_id": old_approval_id,
+                        "draft_id": new_summary["draft_id"],
+                        "previous_draft_id": old_draft_id,
+                        "merchant_id": new_summary["merchant_id"],
+                        "sku": new_summary["sku"],
+                        "qty": new_summary["qty"],
+                        "unit_price": new_summary["unit_price"],
+                        "shipping_fee": new_summary["shipping_fee"],
+                        "expected_total": new_summary["expected_total"],
+                        "currency": new_summary["currency"],
+                        "quote_version": new_quote_version,
+                        "payload_hash": new_payload_hash,
+                        "idempotency_key": new_summary["idempotency_key"],
+                        "shipping": old_shipping if isinstance(old_shipping, dict) else None,
+                        "invoice": old_invoice if isinstance(old_invoice, dict) else None,
+                    },
+                    approval=new_approval,
+                    draft=new_summary,
+                ),
+            )
+            audit.append_audit(
+                session,
+                run_id=run_id,
+                event_type="approval_requested",
+                actor=actor,
+                payload_hash=new_payload_hash,
+                details=self._association_details(
+                    {
+                        "approval_id": new_approval_id,
+                        "action": SUBMIT_ORDER_ACTION,
+                        "draft_id": new_summary["draft_id"],
+                        "merchant_id": new_summary["merchant_id"],
+                        "sku": new_summary["sku"],
+                        "qty": new_summary["qty"],
+                        "payload_hash": new_payload_hash,
+                        "quote_version": new_quote_version,
+                        "idempotency_key": new_summary["idempotency_key"],
+                        "amount": format_cents(new_amount_cents),
+                        "expires_at": expires_at,
+                        "requester": user.username,
+                        "reconfirmed_from_approval_id": old_approval_id,
+                    },
+                    approval=new_approval,
+                    draft=new_summary,
+                ),
+            )
+            session.commit()
+            response = {
+                "run_id": run_id,
+                "task_state": run.task_state,
+                "run_status": run.run_status,
+                "stop_reason": run.stop_reason,
+                "approval_id": new_approval_id,
+                "approval_card": card,
+                "approval": self._approval_summary(new_approval),
+                "draft": new_summary,
+                "previous_approval_id": old_approval_id,
+            }
+        coordinator = self.runtime_gate
+        if coordinator is not None:
+            try:
+                coordinator.resume_approval_gate_for_reconfirm(
+                    run_id=run_id,
+                    old_approval_id=old_approval_id,
+                    new_approval_id=new_approval_id,
+                    draft=new_summary,
+                    approval_card=card,
+                )
+            except Exception:
+                logger.warning(
+                    "runtime approval gate reconfirm resume failed",
+                    extra={"run_id": run_id, "approval_id": new_approval_id},
+                )
+        return response
+
     # -------------------------------------------------------------------- queries
     def get_run(self, run_id: str) -> dict[str, Any]:
+        self._maybe_settle_expired_for_run(run_id)
         with self.session_factory() as session:
             run = session.get(Run, run_id)
             if run is None:
@@ -2522,17 +3457,15 @@ class ProcurementService:
             steps = session.scalars(
                 select(Step).where(Step.run_id == run_id).order_by(Step.step_no.asc())
             ).all()
-            approval = session.scalars(
-                select(Approval)
-                .where(Approval.run_id == run_id)
-                .order_by(Approval.created_at.desc(), Approval.approval_id.desc())
-                .limit(1)
-            ).one_or_none()
+            approval = self._latest_approval(session, run_id)
             result = self._result(run)
             return {
                 "run": self._run_summary(run),
                 "steps": [self._step_dict(step) for step in steps],
                 "approval": self._approval_summary(approval) if approval is not None else None,
+                "approval_card": self._approval_card(approval, run)
+                if approval is not None
+                else None,
                 "order": result.get("order"),
             }
 
@@ -2562,6 +3495,7 @@ class ProcurementService:
             return {"items": items, "count": len(items)}
 
     def get_approval(self, approval_id: str) -> dict[str, Any]:
+        self._settle_expired_approval(approval_id)
         with self.session_factory() as session:
             approval = session.get(Approval, approval_id)
             if approval is None:
@@ -2576,6 +3510,7 @@ class ProcurementService:
                 raise AppError(404, "run_not_found", f"run {approval.run_id} was not found")
             return {
                 "approval": self._approval_summary(approval),
+                "approval_card": self._approval_card(approval, run),
                 "run": self._run_summary(run),
             }
 

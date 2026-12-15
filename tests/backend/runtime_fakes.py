@@ -233,18 +233,19 @@ class FakeBrowserSession:
             self.current_url = url
             self.observe_count += 1
             snapshot_id = f"snap_{self.session_id}_{self.observe_count}"
-            return ok_result(
-                {
-                    "url": url,
-                    "title": f"{store} search",
-                    "snapshot_id": snapshot_id,
-                    "version": self.observe_count,
-                    "text_summary": "untrusted page text",
-                    "refs": [],
-                    "untrusted": True,
-                    "session_id": self.session_id,
-                }
-            )
+            observe_data: dict[str, Any] = {
+                "url": url,
+                "title": f"{store} search",
+                "snapshot_id": snapshot_id,
+                "version": self.observe_count,
+                "text_summary": self.factory.observe_text or "untrusted page text",
+                "refs": [],
+                "untrusted": True,
+                "session_id": self.session_id,
+            }
+            if self.factory.observe_signals is not None:
+                observe_data["signals"] = dict(self.factory.observe_signals)
+            return ok_result(observe_data)
 
         def extract(_arguments: dict[str, Any]) -> ToolResult:
             self.factory.extract_calls += 1
@@ -287,6 +288,8 @@ class FakeBrowserFactory:
         self.sessions: list[FakeBrowserSession] = []
         self.observe_errors: list[dict[str, Any]] = []
         self.extract_errors: list[dict[str, Any]] = []
+        self.observe_text: str | None = None
+        self.observe_signals: dict[str, Any] | None = None
         self.observe_calls = 0
         self.extract_calls = 0
 

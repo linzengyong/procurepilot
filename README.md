@@ -4,7 +4,7 @@
 
 ProcurePilot 是一个面向企业采购场景的有界浏览器 Agent 平台：它能在受控商城之间比价、按采购政策推荐商品、在人工确认与审批后提交订单，并在超时、重复提交、页面注入等异常下保证可恢复、可对账、可评估。
 
-> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b 已完成**（合同与骨架、fixture 商城、后端核心与脚本化垂直切片、eval 场景骨架 + 5 条初始场景 + CI 集成 + Redis Lua 原子限流；M2a LangGraph runtime / DeepSeek `deepseek-flash` / PolicyEngine / Playwright / MySQL checkpoints / 预算；M2b Runtime Eval 5 条新场景（总计 10 条）+ CI 10/10 + 真实 DeepSeek Real 验收 + `eval/gate.yaml` 冻结）。下一步：**M3**（LangGraph `interrupt()` 审批交接 / 审批卡数据 / 安全层与审计 hash chain / TOCTOU / 注入防线 + 15 条场景）。
+> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b / M3a 已完成**：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、Prompt Injection 检测、浏览器边界加固、审计关联键、fixture 新 chaos + reconfirm 端点；现有 10 条 CI eval 10/10 与 Real acceptance 2/2 保持通过。下一步：**M3b**（在 M3a 接口上补新增 eval 场景、probe/check 扩展与 CI/Real 回归，完成 M3）。
 
 ---
 
@@ -71,7 +71,8 @@ ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判
 - [M1b2 CI 评测摘要](docs/eval/m1b2-ci-summary.md) —— 5 条初始场景的真实运行结果与证据来源
 - [M2b CI 评测摘要](docs/eval/m2b-ci-summary.md) —— 10 条场景（真实 MySQL/Redis/fixture/Chromium + scripted provider）真实 10/10 结果与证据
 - [M2b Real 验收摘要](docs/eval/m2b-real-summary.md) —— 真实 `deepseek-flash` + Chromium acceptance 子集（含预算暂停→resume 重新 observe）脱敏结果
-- [后端说明](backend/README.md) —— API/错误码/审计/Redis Lua 限流/runtime（Finding 2）
+- [后端说明](backend/README.md) —— API/错误码/审计/Redis Lua 限流/runtime（Finding 2）/M3a 安全核心（审批卡/interrupt/Gateway/reconfirm/注入/浏览器/审计关联键）
+- [M3a Handoff](docs/handoff/M3a.md) —— M3a 安全核心交付、验证与给 M3b 的接口
 - [AI-Native 开发方式](docs/ai-native.md) —— opencode 开发 + 人工审核的工作流
 - [n8n 门禁搭建说明](infra/n8n/README.md) —— Post-MVP 参考，导入、安全、license
 - [任务拆分 M0–M8](docs/tasks/M0-M8.md) —— 10 周交付与 Gate

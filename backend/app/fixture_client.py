@@ -45,6 +45,8 @@ class FixtureGateway(Protocol):
 
     def get_draft(self, draft_id: str) -> dict[str, Any]: ...
 
+    def reconfirm_draft(self, draft_id: str) -> dict[str, Any]: ...
+
     def create_order(self, payload: dict[str, Any]) -> dict[str, Any]: ...
 
     def get_order(self, order_id: str) -> dict[str, Any]: ...
@@ -158,6 +160,9 @@ class FixtureClient:
 
     def get_draft(self, draft_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/drafts/{draft_id}")
+
+    def reconfirm_draft(self, draft_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/drafts/{draft_id}/reconfirm")
 
     def create_order(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/api/orders", json_body=payload)

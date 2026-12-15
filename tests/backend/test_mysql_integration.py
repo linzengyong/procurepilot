@@ -69,6 +69,9 @@ class CrashOnceFixtureClient:
     def get_draft(self, draft_id: str) -> dict[str, Any]:
         return self.inner.get_draft(draft_id)
 
+    def reconfirm_draft(self, draft_id: str) -> dict[str, Any]:
+        return self.inner.reconfirm_draft(draft_id)
+
     def create_order(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.fail_next_create_order:
             self.fail_next_create_order = False

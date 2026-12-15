@@ -60,6 +60,11 @@ class Approval(Base):
     # Only the jti is stored; the signed token is never persisted.
     jti: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Safe approval card snapshot (redacted only; never contains token material).
+    card_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Local consumption marker aligned with fixture order confirmation; the fixture
+    # used-token table remains the authoritative single-use source of truth.
+    jti_consumed_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     decided_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)

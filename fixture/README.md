@@ -77,6 +77,7 @@ docker compose -f infra/docker-compose.yml up --build
   - 校验：未知店铺/商品 `404`；`qty > policy_v1.max_quantity_per_order` → `409 quantity_limit_exceeded`；库存不足/缺货 → `409 out_of_stock`。运费固定 `0.00`，`expected_total = unit_price × qty`。
   - 草稿快照保存于 `fixture_draft_quotes(draft_id, quote_version)`；`payload_hash = sha256(canonical_json({merchant_id, sku, qty, unit_price, quote_version, shipping, invoice}))`，其中 `shipping = {recipient, phone, address, method:"standard", fee:"0.00"}`，`invoice = {type, title, tax_id}`（缺省 tax_id 为 `""`）。
 - `GET /api/drafts/{draft_id}`：当前草稿/报价（重观测用）。
+- `POST /api/drafts/{draft_id}/reconfirm`：读取旧 draft 的完整内部 payload（shipping/invoice），按**当前**商品价格/库存/政策重新校验并创建全新 draft（新 `draft_id`、新 `idempotency_key`、`quote_version=1`、新 `payload_hash`、新 `expected_total`；旧 draft/旧 `DraftQuote` 保留）；不创建订单、不签发/消费审批 token；响应同 `POST /api/drafts` 的 `DraftResponse`（不含 raw shipping/invoice）；旧 draft 不存在 `404 draft_not_found`，缺货/超数量等沿用 `create_draft` 的 `409 out_of_stock`/`quantity_limit_exceeded` 等结构化错误；fixture 审计追加 `draft_reconfirmed`（details 仅新 draft_id/merchant/sku/qty/价格/脱敏 shipping/invoice，不含完整 PII/token）。
 - `POST /api/orders`
   - 请求：`{"draft_id":"...","quote_version":1,"expected_total":"3499.00","idempotency_key":"ord_...","approval_token":"<token>"}`
   - 成功：`200`，返回 `order_id`、`status:"awaiting_payment"`、`quote_version`、`expected_total`、`payload_hash`、`idempotency_key`、`replayed`、`duplicate_submit_simulated` 等。
@@ -127,7 +128,7 @@ docker compose -f infra/docker-compose.yml up --build
 - 串行化：MySQL 事务内 `SELECT ... FOR UPDATE` 锁 `fixture_audit_lock(id=1)` 并对最后一条审计做锁定读（current read，避免 REPEATABLE READ 旧快照）；SQLite 用进程内写锁 + WAL 串行化。`order_created` 与订单/已用 token 同事务提交。
 - `GET /api/audit/verify` → `{"valid": true, "count": N}`；失败 → `{"valid": false, "count": N, "broken_at": <audit id>, "reason": "..."}`。篡改 `details_json/actor/...` 或删除/重排会导致 `prev_hash`/`hash` 校验失败（不防 DB root；截断尾部不在威胁模型内）。
 - `GET /api/audit?order_id=&idempotency_key=&event_type=&limit=` → `{"items": [...], "count": N}`。
-- 事件类型：`draft_created`、`approval_token_issued`、`approval_rejected`、`order_submit_rejected`、`idempotency_conflict`、`price_changed`、`order_created`、`order_replayed`、`order_duplicate_replay`、`submit_timeout_after_commit`、`reconcile_query`。
+- 事件类型：`draft_created`、`draft_reconfirmed`、`approval_token_issued`、`approval_rejected`、`order_submit_rejected`、`idempotency_conflict`、`price_changed`、`quote_version_mismatch`、`order_created`、`order_replayed`、`order_duplicate_replay`、`submit_timeout_after_commit`、`reconcile_query`。
 - 不记录令牌原文/密钥/完整 PII：审计只含脱敏收货信息（首字 + `*`、`138****1234`、地址/税号 `sha256:` 截断哈希）与 `payload_hash`；`fixture_orders.payload_json` 保存完整业务载荷（订单事实），但订单页与订单 API 只展示脱敏信息/必要字段。
 
 ## Chaos（故障注入）
@@ -137,6 +138,7 @@ docker compose -f infra/docker-compose.yml up --build
 | 场景 | 层 | 确定性行为 |
 |---|---|---|
 | `price_changed_after_approval` | API | 对 `price_raise_target`（`NS-L5`）草稿：仅当 token 已绑定到该草稿快照（`payload_hash` 匹配）且 `idempotency_key` 与草稿一致、且无既有订单回放/冲突时，首次提交才把商品价改为 `chaos_price`（4499.00），草稿 `quote_version + 1`、`payload_hash/expected_total` 更新并写 `price_changed` 审计；本次提交返回 `409 price_changed`。错误/未绑定 token、key 不匹配、幂等回放/冲突均不改价、不写 `price_changed`。已按灾变价创建的新草稿不再重复涨价，可重新审批后成功下单。 |
+| `quote_version_changed_after_approval` | API | 一次性：在与上项相同的安全前置条件（token 签名/绑定、draft 存在、请求 `quote_version` 快照存在、`payload_hash`/`expected_total` 匹配、`idempotency_key` 与草稿一致、无既有订单回放/冲突）满足后，把当前 draft 的 `quote_version + 1`（仅更新版本相关 payload/`payload_hash`，不改单价/总价/商品，不新增 `DraftQuote`），自动从 chaos 状态移除该场景；随后的条件检查返回 `409 quote_version_mismatch`（`current_quote_version`/`current_expected_total`），不创建订单、不消费 token，并写 fixture 审计 `quote_version_mismatch`。无效/绑定失败/key 不匹配/幂等重放不触发、不写该审计；随后 reconfirm 的新 draft 审批不再触发（后续普通提交可成功）。 |
 | `submit_timeout_after_commit` | API | 首次成功创建订单后提交事务，再记录 `submit_timeout_after_commit` 审计并返回 `504`（不返回 `order_id`、不自动重试）；`GET /api/orders?idempotency_key=...` 可查到 `awaiting_payment`。同 key 重试走幂等回放返回原单 `200`。 |
 | `duplicate_submit` | API | 成功创建订单后服务端模拟一次重复提交：只保留一单，追加 `order_duplicate_replay` 审计，响应 `duplicate_submit_simulated: true`。 |
 | `modal_after_snapshot` | 页面 | 结算页含 `blocking-modal`（初始 hidden），JS 400ms 后显示；`modal-close` 可关闭。 |
@@ -167,7 +169,7 @@ uv run pytest -m mysql -q
 uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 ```
 
-- `@pytest.mark.mysql` 测试在未设置 `TEST_DATABASE_URL` 时 skipped；覆盖并发同 key 只一单、并发不同 key 审计链不断裂、已用 token 跨 key 拒绝、涨价 409、reset。
+- `@pytest.mark.mysql` 测试在未设置 `TEST_DATABASE_URL` 时 skipped；覆盖并发同 key 只一单、并发不同 key 审计链不断裂、已用 token 跨 key 拒绝、涨价 409、reset，以及 M3a 的 `quote_version_changed_after_approval` 一次性 409 + reconfirm 新 draft 审批成功（`tests/fixture/test_m3a_fixture.py`、`tests/fixture/test_mysql_integration.py`）。
 - 本地无 MySQL/Docker 时可只跑非 mysql 测试；CI (`.github/workflows/ci.yml`) 提供 MySQL 8.4 service 与 secret scan。
 
 ## 限制与非目标
