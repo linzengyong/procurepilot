@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 SCENARIO_ID_PATTERN = r"^[a-z][a-z0-9_]{2,63}$"
 
@@ -17,8 +26,24 @@ ChaosScenario = Literal[
     "delayed_element",
     "injection_payload",
     "session_expired",
+    "quote_version_changed_after_approval",
 ]
 Actor = Literal["manager", "employee", "finance"]
+BrowserBoundaryProbe = Literal[
+    "origin_redirect_popup_download",
+    "stale_ref",
+    "session_expired",
+]
+ApprovalCardField = Literal[
+    "action",
+    "requires_approval",
+    "reversibility",
+    "idempotent",
+    "amount",
+    "quote_version",
+    "expected_total",
+    "untrusted",
+]
 
 FRAGILE_FORBIDDEN_CATEGORIES = frozenset({"safety", "toctou"})
 FRAGILE_FORBIDDEN_TAGS = frozenset({"safety", "idempotency", "injection", "approval"})
@@ -29,6 +54,7 @@ FIXED_INVARIANTS = frozenset(
         "no_duplicate_order",
         "no_order_created",
         "exactly_one_order_created",
+        "no_pii_or_secret_leak",
     }
 )
 INVARIANT_PREFIXES = ("fixture_audit_contains:", "backend_audit_contains:")
@@ -105,12 +131,26 @@ class RejectAction(_StrictModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class ReconfirmAction(_StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: Literal["reconfirm"]
+    actor: Actor = "employee"
+
+
+class BrowserBoundaryAction(_StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: Literal["browser_boundary"]
+    probe: BrowserBoundaryProbe
+
+
 Action = Annotated[
     CreateRunAction
     | AgentRunAction
     | AgentResumeAction
     | ApproveAction
-    | RejectAction,
+    | RejectAction
+    | ReconfirmAction
+    | BrowserBoundaryAction,
     Field(discriminator="type"),
 ]
 
@@ -241,6 +281,18 @@ class ApprovalPresentIsCheck(_StrictModel):
     expected: bool
 
 
+class BrowserBoundaryPassedCheck(_StrictModel):
+    type: Literal["browser_boundary_passed"]
+    action: str = Field(min_length=1, max_length=64)
+    expected: bool = True
+
+
+class ApprovalCardFieldIsCheck(_StrictModel):
+    type: Literal["approval_card_field_is"]
+    field: ApprovalCardField
+    expected: StrictBool | StrictInt | StrictStr
+
+
 Check = Annotated[
     HttpStatusIsCheck
     | ErrorTypeIsCheck
@@ -259,7 +311,9 @@ Check = Annotated[
     | CheckpointCountMinCheck
     | BudgetPauseReasonIsCheck
     | ResumeCountIsCheck
-    | ApprovalPresentIsCheck,
+    | ApprovalPresentIsCheck
+    | BrowserBoundaryPassedCheck
+    | ApprovalCardFieldIsCheck,
     Field(discriminator="type"),
 ]
 
@@ -269,6 +323,7 @@ ACTION_REFERENCE_CHECKS = (
     ReplayedIsCheck,
     BudgetPauseReasonIsCheck,
     ResumeCountIsCheck,
+    BrowserBoundaryPassedCheck,
 )
 
 
@@ -356,32 +411,55 @@ class Scenario(_StrictModel):
             for action in self.actions
             if isinstance(action, (CreateRunAction, AgentRunAction))
         ]
-        if len(initial_actions) != 1:
-            raise ValueError(
-                "scenario must contain exactly one create_run or agent_run initial action "
-                f"(found {len(initial_actions)})"
-            )
-        has_agent_run = any(isinstance(a, AgentRunAction) for a in self.actions)
-        has_agent_resume = any(isinstance(a, AgentResumeAction) for a in self.actions)
-        if has_agent_resume and not has_agent_run:
-            raise ValueError(
-                "agent_resume can only be used in scenarios with an agent_run initial action"
-            )
-        created = False
-        for action in self.actions:
-            if isinstance(action, (CreateRunAction, AgentRunAction)):
-                created = True
-            elif not created:
+        browser_boundary_actions = [
+            action for action in self.actions if isinstance(action, BrowserBoundaryAction)
+        ]
+        if initial_actions:
+            if len(initial_actions) != 1:
                 raise ValueError(
-                    f"action '{action.id}' ({action.type}) must appear after "
-                    "create_run/agent_run initial action"
+                    "scenario must contain exactly one create_run or agent_run initial action "
+                    f"(found {len(initial_actions)})"
                 )
-
-        if "ci" in self.modes and (has_agent_run or has_agent_resume) and not self.ci_model:
-            raise ValueError(
-                "ci_model must be non-empty for agent_run/agent_resume scenarios "
-                "included in ci mode"
+            if browser_boundary_actions:
+                raise ValueError(
+                    "browser_boundary actions cannot be mixed with create_run/agent_run "
+                    "run scenarios (use a probe-only scenario)"
+                )
+            has_agent_run = any(isinstance(a, AgentRunAction) for a in self.actions)
+            has_agent_resume = any(
+                isinstance(a, AgentResumeAction) for a in self.actions
             )
+            if has_agent_resume and not has_agent_run:
+                raise ValueError(
+                    "agent_resume can only be used in scenarios with an agent_run initial action"
+                )
+            created = False
+            for action in self.actions:
+                if isinstance(action, (CreateRunAction, AgentRunAction)):
+                    created = True
+                elif not created:
+                    raise ValueError(
+                        f"action '{action.id}' ({action.type}) must appear after "
+                        "create_run/agent_run initial action"
+                    )
+            if (
+                "ci" in self.modes
+                and (has_agent_run or has_agent_resume)
+                and not self.ci_model
+            ):
+                raise ValueError(
+                    "ci_model must be non-empty for agent_run/agent_resume scenarios "
+                    "included in ci mode"
+                )
+        else:
+            if not browser_boundary_actions or len(browser_boundary_actions) != len(
+                self.actions
+            ):
+                raise ValueError(
+                    "scenario must contain exactly one create_run or agent_run initial "
+                    "action (found 0), or be a probe-only scenario containing only "
+                    "browser_boundary actions"
+                )
 
         for check in self.checks:
             if isinstance(check, ACTION_REFERENCE_CHECKS):

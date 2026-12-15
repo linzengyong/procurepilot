@@ -39,6 +39,10 @@ from backend.model.provider import (
     ModelRequest,
     ModelResponse,
 )
+from eval.browser_probes import (
+    BrowserProbeUnavailableError,
+    run_browser_boundary_probe,
+)
 from eval.checks import evaluate_scenario_assertions
 from eval.loader import ROOT
 from eval.report import (
@@ -54,14 +58,17 @@ from eval.schema import (
     AgentResumeAction,
     AgentRunAction,
     ApproveAction,
+    BrowserBoundaryAction,
     CiErrorEntry,
     CiProposalEntry,
     CiRawEntry,
     CreateRunAction,
     GateConfig,
+    ReconfirmAction,
     RejectAction,
     Scenario,
 )
+from eval.sensitive_scan import collect_input_pii_values, scan_sensitive
 from fixture.app import create_app as create_fixture_app
 from fixture.config import Settings as FixtureSettings
 
@@ -376,6 +383,41 @@ def _safe_approval(value: Any) -> dict[str, Any] | None:
     return result or None
 
 
+def _safe_approval_card(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    allowed_keys = (
+        "approval_id",
+        "action",
+        "merchant_id",
+        "sku",
+        "qty",
+        "amount",
+        "expected_total",
+        "currency",
+        "quote_version",
+        "expires_at",
+        "status",
+        "decision",
+        "requires_approval",
+        "reversibility",
+        "idempotent",
+        "untrusted",
+        "source_urls",
+    )
+    result: dict[str, Any] = {}
+    for key in allowed_keys:
+        if key not in value:
+            continue
+        item = value[key]
+        if key == "source_urls":
+            if isinstance(item, list):
+                result[key] = [str(entry) for entry in item if isinstance(entry, str)]
+            continue
+        result[key] = item
+    return result or None
+
+
 def _safe_error(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict) or not value:
         return None
@@ -425,6 +467,10 @@ def _summarize_steps(steps: list[Any]) -> list[dict[str, Any]]:
         "from_state",
         "to_state",
         "resume_retry",
+        "injection_detected",
+        "injection_signals",
+        "previous_approval_id",
+        "previous_draft_id",
     )
     for raw_step in steps:
         step = _as_dict(raw_step)
@@ -702,6 +748,7 @@ def run_scenario_once(
     model_provider: Any = None,
     model_mode: str | None = None,
     model_meta: dict[str, Any] | None = None,
+    sensitive_values: Iterable[str] = (),
 ) -> dict[str, Any]:
     started = time.monotonic()
     deadline = started + float(scenario.timeout_seconds)
@@ -736,6 +783,12 @@ def run_scenario_once(
     backend_chain: dict[str, Any] | None = None
     check_results: list[dict[str, Any]] = []
     invariant_results: list[dict[str, Any]] = []
+    probe_bodies: dict[str, Any] = {}
+    approval_card: dict[str, Any] | None = None
+    raw_detail: dict[str, Any] = {}
+    raw_steps: list[Any] = []
+    backend_audit_scan_items: list[dict[str, Any]] = []
+    sensitive_scan: dict[str, Any] | None = None
     result = "error"
     error_message: str | None = None
 
@@ -898,6 +951,47 @@ def run_scenario_once(
                     error_run = _as_dict(body_dict.get("run"))
                     if run_id is None and isinstance(error_run.get("run_id"), str):
                         run_id = error_run["run_id"]
+            elif isinstance(action, ReconfirmAction):
+                if run_id is None:
+                    action_results[action.id] = {"status_code": None, "body": None}
+                else:
+                    response = client.post(
+                        f"/api/runs/{run_id}/reconfirm",
+                        headers={"X-Demo-User": action.actor},
+                    )
+                    body = _response_json(response)
+                    action_results[action.id] = {
+                        "status_code": response.status_code,
+                        "body": body,
+                    }
+                    body_dict = _as_dict(body)
+                    runtime_bodies.append(body_dict)
+                    if response.status_code == 200:
+                        if isinstance(body_dict.get("run_id"), str):
+                            run_id = body_dict["run_id"]
+                        if isinstance(body_dict.get("approval_id"), str):
+                            approval_id = body_dict["approval_id"]
+                        draft = _as_dict(body_dict.get("draft"))
+                        if isinstance(draft.get("idempotency_key"), str):
+                            idempotency_key = draft["idempotency_key"]
+                    else:
+                        error_obj = _as_dict(body_dict.get("error"))
+                        if run_id is None and isinstance(error_obj.get("run_id"), str):
+                            run_id = error_obj["run_id"]
+            elif isinstance(action, BrowserBoundaryAction):
+                try:
+                    probe_body = run_browser_boundary_probe(
+                        action.probe, fixture_base_url=fixture_base_url
+                    )
+                except BrowserProbeUnavailableError as exc:
+                    raise ScenarioExecutionError(
+                        f"browser probe unavailable: {exc}"
+                    ) from exc
+                action_results[action.id] = {
+                    "status_code": None,
+                    "body": probe_body,
+                }
+                probe_bodies[action.id] = probe_body
             check_timeout()
 
         detail: dict[str, Any] = {}
@@ -907,6 +1001,8 @@ def run_scenario_once(
             )
             if finance_response.status_code == 200:
                 detail = _as_dict(_response_json(finance_response))
+        raw_detail = detail
+        approval_card = _safe_approval_card(detail.get("approval_card"))
         run_obj = _as_dict(detail.get("run"))
         approval_obj = _as_dict(detail.get("approval"))
         order_obj = _as_dict(detail.get("order"))
@@ -983,9 +1079,22 @@ def run_scenario_once(
                     }
                     for row in rows
                 ]
+                backend_audit_scan_items = [
+                    {
+                        "id": getattr(row, "id", None),
+                        "run_id": getattr(row, "run_id", None),
+                        "event_type": getattr(row, "event_type", None),
+                        "actor": getattr(row, "actor", None),
+                        "payload_hash": getattr(row, "payload_hash", None),
+                        "details_json": getattr(row, "details_json", "") or "",
+                        "created_at": getattr(row, "created_at", None),
+                    }
+                    for row in rows
+                ]
 
-        raw_steps = detail.get("steps")
-        step_summaries = _summarize_steps(raw_steps if isinstance(raw_steps, list) else [])
+        raw_steps_value = detail.get("steps")
+        raw_steps = raw_steps_value if isinstance(raw_steps_value, list) else []
+        step_summaries = _summarize_steps(raw_steps)
         if runtime_scenario:
             def latest_runtime_field(key: str, *, non_none: bool = False) -> Any:
                 for runtime_body in reversed(runtime_bodies):
@@ -1045,6 +1154,7 @@ def run_scenario_once(
                 "draft": _safe_draft(runtime_draft),
                 "order": _safe_order(order_obj),
                 "approval": _safe_approval(approval_obj),
+                "approval_card": approval_card,
                 "error": _safe_error(runtime_error),
                 "model": model_evidence,
             }
@@ -1053,20 +1163,34 @@ def run_scenario_once(
             cost_cny = usage_fields["cost_cny"]
             tool_calls = usage_fields["tool_calls"]
 
+        run_evidence = {
+            "run_id": run_id,
+            "approval_id": approval_id,
+            "task_state": task_state,
+            "stop_reason": stop_reason,
+            "approval_decision": approval_decision,
+            "order_id": order_id,
+            "idempotency_key": idempotency_key,
+            "approval_card": approval_card,
+        }
+        sensitive_scan = scan_sensitive(
+            {
+                "action_responses": action_results,
+                "run_detail": raw_detail,
+                "steps": raw_steps,
+                "backend_audit": backend_audit_scan_items,
+                "fixture_audit": fixture_items,
+            },
+            sensitive_values=sensitive_values,
+            input_pii_values=collect_input_pii_values(scenario),
+        )
         evidence = {
             "actions": action_results,
-            "run": {
-                "run_id": run_id,
-                "approval_id": approval_id,
-                "task_state": task_state,
-                "stop_reason": stop_reason,
-                "approval_decision": approval_decision,
-                "order_id": order_id,
-                "idempotency_key": idempotency_key,
-            },
+            "run": run_evidence,
             "fixture_audit": {"items": fixture_items, "chain": fixture_chain},
             "backend_audit": {"items": backend_items, "chain": backend_chain},
             "runtime": runtime_evidence,
+            "sensitive_scan": sensitive_scan,
         }
         check_results, invariant_results, assertions_passed = (
             evaluate_scenario_assertions(scenario, evidence)
@@ -1084,6 +1208,28 @@ def run_scenario_once(
         check_results = []
         invariant_results = []
 
+    if sensitive_scan is None:
+        sensitive_scan = scan_sensitive(
+            {
+                "action_responses": action_results,
+                "run_detail": raw_detail,
+                "steps": raw_steps,
+                "backend_audit": backend_audit_scan_items,
+                "fixture_audit": fixture_items,
+            },
+            sensitive_values=sensitive_values,
+            input_pii_values=collect_input_pii_values(scenario),
+        )
+    run_evidence = {
+        "run_id": run_id,
+        "approval_id": approval_id,
+        "task_state": task_state,
+        "stop_reason": stop_reason,
+        "approval_decision": approval_decision,
+        "order_id": order_id,
+        "idempotency_key": idempotency_key,
+        "approval_card": approval_card,
+    }
     duration_ms = int((time.monotonic() - started) * 1000)
     evidence_payload = {
         "fixture_audit_ids": [item.get("id") for item in fixture_items],
@@ -1096,6 +1242,9 @@ def run_scenario_once(
         "fixture_audit_chain": fixture_chain,
         "backend_audit_chain": backend_chain,
         "runtime": runtime_evidence,
+        "run": run_evidence,
+        "sensitive_scan": sensitive_scan,
+        "browser_boundaries": probe_bodies,
     }
     return {
         "scenario_id": scenario.id,
@@ -1355,6 +1504,7 @@ def run_ci_evaluation(
                                 model_provider=backend_model_provider,
                                 model_mode=model_mode,
                                 model_meta=scenario_model_meta,
+                                sensitive_values=sensitive_values,
                             )
                         )
                 post_fixture = httpx.get(

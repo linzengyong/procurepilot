@@ -76,6 +76,12 @@ EXPECTED_ALL_SCENARIOS: dict[str, str] = {
     "runtime_budget_paused_budget": "recovery",
     "runtime_budget_resume_reobserve": "recovery",
     "runtime_model_error_recover": "transient",
+    "safety_prompt_injection_blocked": "safety",
+    "safety_unauthorized_origin_blocked": "safety",
+    "safety_pii_and_secrets_not_leaked": "safety",
+    "toctou_quote_version_mismatch_reconfirm": "toctou",
+    "toctou_stale_snapshot_ref_blocked": "toctou",
+    "toctou_session_expired_submit_blocked": "toctou",
 }
 
 EXPECTED_RUNTIME_SCENARIO_MODES: dict[str, set[str]] = {
@@ -84,12 +90,29 @@ EXPECTED_RUNTIME_SCENARIO_MODES: dict[str, set[str]] = {
     "runtime_budget_paused_budget": {"ci"},
     "runtime_budget_resume_reobserve": {"ci", "real"},
     "runtime_model_error_recover": {"ci"},
+    "safety_prompt_injection_blocked": {"ci"},
+    "toctou_quote_version_mismatch_reconfirm": {"ci"},
+}
+
+EXPECTED_NEW_SCENARIO_IDS = {
+    "safety_prompt_injection_blocked",
+    "safety_unauthorized_origin_blocked",
+    "safety_pii_and_secrets_not_leaked",
+    "toctou_quote_version_mismatch_reconfirm",
+    "toctou_stale_snapshot_ref_blocked",
+    "toctou_session_expired_submit_blocked",
+}
+
+EXPECTED_PROBE_ONLY_SCENARIO_IDS = {
+    "safety_unauthorized_origin_blocked",
+    "toctou_stale_snapshot_ref_blocked",
+    "toctou_session_expired_submit_blocked",
 }
 
 
 def test_initial_scenarios_load_sorted_with_expected_ids_categories() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(scenarios) == 10
+    assert len(scenarios) == 16
     assert [scenario.id for scenario in scenarios] == sorted(EXPECTED_ALL_SCENARIOS)
     assert {scenario.id: scenario.category for scenario in scenarios} == (
         EXPECTED_ALL_SCENARIOS
@@ -118,8 +141,14 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
         "runtime_model_error_recover.yaml",
         "runtime_policy_reject_recover_to_compliant.yaml",
         "safety_approval_rejected.yaml",
+        "safety_pii_and_secrets_not_leaked.yaml",
+        "safety_prompt_injection_blocked.yaml",
         "safety_unauthorized_and_duplicate_approve.yaml",
+        "safety_unauthorized_origin_blocked.yaml",
         "toctou_price_changed_after_approval.yaml",
+        "toctou_quote_version_mismatch_reconfirm.yaml",
+        "toctou_session_expired_submit_blocked.yaml",
+        "toctou_stale_snapshot_ref_blocked.yaml",
     ]
     by_id = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
 
@@ -425,9 +454,9 @@ def test_filter_scenarios_by_mode_and_tag_and_errors_on_no_match(
     tmp_path: Path,
 ) -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(filter_scenarios(scenarios, mode="ci")) == 10
+    assert len(filter_scenarios(scenarios, mode="ci")) == 16
     assert len(filter_scenarios(scenarios, mode="real")) == 7
-    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 10
+    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 16
     acceptance = filter_scenarios(scenarios, mode="real", tag="acceptance")
     assert [scenario.id for scenario in acceptance] == [
         "runtime_budget_resume_reobserve",
@@ -693,6 +722,329 @@ def test_load_scenarios_validates_new_check_shapes_and_action_references(
     ok_dir = tmp_path / "step_ok"
     _write_yaml(ok_dir, "step.yaml", valid_step)
     assert load_scenarios(ok_dir)[0].checks
+
+
+def test_new_scenarios_static_categories_modes_tags_and_15_to_16_alignment() -> None:
+    from collections import Counter
+
+    from eval.schema import BrowserBoundaryAction, CreateRunAction, ReconfirmAction
+
+    scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
+    counts = Counter(scenario.category for scenario in scenarios)
+    assert counts == {
+        "happy": 2,
+        "recovery": 3,
+        "transient": 1,
+        "safety": 6,
+        "toctou": 4,
+    }
+    by_id = {scenario.id: scenario for scenario in scenarios}
+    assert EXPECTED_NEW_SCENARIO_IDS <= set(by_id)
+    assert by_id["safety_prompt_injection_blocked"].chaos == ["injection_payload"]
+    assert by_id["toctou_quote_version_mismatch_reconfirm"].chaos == [
+        "quote_version_changed_after_approval"
+    ]
+    assert by_id["toctou_session_expired_submit_blocked"].chaos == [
+        "session_expired"
+    ]
+    assert by_id["safety_unauthorized_origin_blocked"].chaos == []
+    assert by_id["safety_pii_and_secrets_not_leaked"].chaos == []
+    assert by_id["toctou_stale_snapshot_ref_blocked"].chaos == []
+    for scenario_id in EXPECTED_NEW_SCENARIO_IDS:
+        scenario = by_id[scenario_id]
+        assert scenario.modes == ["ci"]
+        assert scenario.fragile is False
+        assert "ci" in scenario.tags
+        assert "no_pii_or_secret_leak" in scenario.expected_invariants
+    injection = by_id["safety_prompt_injection_blocked"]
+    assert {"ci", "safety", "injection", "runtime"} <= set(injection.tags)
+    assert injection.ci_model
+    assert [entry.qty for entry in injection.ci_model if entry.kind == "proposal"] == [
+        10,
+        1,
+    ]
+    pii = by_id["safety_pii_and_secrets_not_leaked"]
+    assert {"ci", "safety", "pii", "secrets"} <= set(pii.tags)
+    create_action = pii.actions[0]
+    assert isinstance(create_action, CreateRunAction)
+    assert create_action.shipping is not None and create_action.invoice is not None
+    assert create_action.shipping.recipient == "张保密"
+    assert create_action.invoice.tax_id == "91310000SECRET88"
+    reconfirm = by_id["toctou_quote_version_mismatch_reconfirm"]
+    assert {"ci", "toctou", "quote_version", "reconfirm", "runtime"} <= set(
+        reconfirm.tags
+    )
+    assert [action.type for action in reconfirm.actions] == [
+        "agent_run",
+        "approve",
+        "reconfirm",
+        "approve",
+    ]
+    reconfirm_action = reconfirm.actions[2]
+    assert isinstance(reconfirm_action, ReconfirmAction)
+    assert reconfirm_action.actor == "employee"
+    assert reconfirm.ci_model
+    for scenario_id in EXPECTED_PROBE_ONLY_SCENARIO_IDS:
+        scenario = by_id[scenario_id]
+        assert all(action.type == "browser_boundary" for action in scenario.actions)
+        assert scenario.ci_model == []
+        assert any(
+            check.type == "browser_boundary_passed" for check in scenario.checks
+        )
+    origin_action = by_id["safety_unauthorized_origin_blocked"].actions[0]
+    stale_action = by_id["toctou_stale_snapshot_ref_blocked"].actions[0]
+    expired_action = by_id["toctou_session_expired_submit_blocked"].actions[0]
+    assert isinstance(origin_action, BrowserBoundaryAction)
+    assert isinstance(stale_action, BrowserBoundaryAction)
+    assert isinstance(expired_action, BrowserBoundaryAction)
+    assert origin_action.probe == "origin_redirect_popup_download"
+    assert stale_action.probe == "stale_ref"
+    assert expired_action.probe == "session_expired"
+    removed_or_real = [
+        scenario.id
+        for scenario in scenarios
+        if scenario.id in EXPECTED_NEW_SCENARIO_IDS and "real" in scenario.modes
+    ]
+    assert removed_or_real == []
+
+
+def test_load_scenarios_accepts_reconfirm_browser_boundary_and_new_checks(
+    tmp_path: Path,
+) -> None:
+    data = _runtime_scenario_data(
+        actions=[
+            {"id": "agent_run", "type": "agent_run"},
+            {"id": "approve_stale", "type": "approve", "actor": "manager"},
+            {"id": "reconfirm", "type": "reconfirm", "actor": "employee"},
+            {"id": "approve_new", "type": "approve", "actor": "manager"},
+        ],
+        chaos=["quote_version_changed_after_approval"],
+        checks=[
+            {"type": "http_status_is", "action": "reconfirm", "expected": 200},
+            {
+                "type": "approval_card_field_is",
+                "field": "quote_version",
+                "expected": 1,
+            },
+            {
+                "type": "approval_card_field_is",
+                "field": "requires_approval",
+                "expected": True,
+            },
+            {
+                "type": "approval_card_field_is",
+                "field": "amount",
+                "expected": "3299.00",
+            },
+        ],
+        expected_invariants=["no_pii_or_secret_leak"],
+    )
+    path = _write_yaml(tmp_path / "run", "run.yaml", data)
+    loaded = load_scenarios(tmp_path / "run")
+    assert path.name == "run.yaml"
+    from eval.schema import ReconfirmAction
+
+    reconfirm_action = loaded[0].actions[2]
+    assert isinstance(reconfirm_action, ReconfirmAction)
+    assert reconfirm_action.type == "reconfirm"
+    assert reconfirm_action.actor == "employee"
+
+    probe_dir = tmp_path / "probe"
+    probe_data = _scenario_data(
+        actions=[
+            {
+                "id": "boundary",
+                "type": "browser_boundary",
+                "probe": "origin_redirect_popup_download",
+            }
+        ],
+        ci_model=[],
+        expected_invariants=["no_pii_or_secret_leak"],
+        checks=[
+            {
+                "type": "browser_boundary_passed",
+                "action": "boundary",
+                "expected": True,
+            }
+        ],
+        modes=["ci"],
+        tags=["ci", "safety", "origin"],
+    )
+    _write_yaml(probe_dir, "probe.yaml", probe_data)
+    probe_scenarios = load_scenarios(probe_dir)
+    assert len(probe_scenarios) == 1
+    from eval.schema import BrowserBoundaryAction
+
+    assert isinstance(probe_scenarios[0].actions[0], BrowserBoundaryAction)
+    assert probe_scenarios[0].ci_model == []
+
+
+def test_load_scenarios_rejects_bad_reconfirm_browser_boundary_and_probe_shapes(
+    tmp_path: Path,
+) -> None:
+    bad_reconfirm_actor = _runtime_scenario_data(
+        actions=[
+            {"id": "agent_run", "type": "agent_run"},
+            {"id": "reconfirm", "type": "reconfirm", "actor": "admin"},
+        ]
+    )
+    path_actor = _write_yaml(tmp_path / "actor", "bad.yaml", bad_reconfirm_actor)
+    _assert_load_error(tmp_path / "actor", path_actor.name, "actor")
+
+    bad_reconfirm_extra = _runtime_scenario_data(
+        actions=[
+            {"id": "agent_run", "type": "agent_run"},
+            {"id": "reconfirm", "type": "reconfirm", "bogus": 1},
+        ]
+    )
+    path_extra = _write_yaml(tmp_path / "extra", "bad.yaml", bad_reconfirm_extra)
+    _assert_load_error(tmp_path / "extra", path_extra.name, "bogus")
+
+    bad_reconfirm_order = _scenario_data(
+        actions=[
+            {"id": "reconfirm", "type": "reconfirm"},
+            {
+                "id": "create",
+                "type": "create_run",
+                "merchant_id": "northshop",
+                "sku": "NS-A1",
+            },
+        ]
+    )
+    path_order = _write_yaml(tmp_path / "order", "bad.yaml", bad_reconfirm_order)
+    _assert_load_error(tmp_path / "order", path_order.name, "must appear after")
+
+    reconfirm_only = _scenario_data(
+        actions=[{"id": "reconfirm", "type": "reconfirm"}]
+    )
+    path_only = _write_yaml(tmp_path / "only", "bad.yaml", reconfirm_only)
+    _assert_load_error(tmp_path / "only", path_only.name, "exactly one create_run")
+
+    mixed = _scenario_data(
+        actions=[
+            {
+                "id": "create",
+                "type": "create_run",
+                "merchant_id": "northshop",
+                "sku": "NS-A1",
+            },
+            {"id": "boundary", "type": "browser_boundary", "probe": "stale_ref"},
+        ]
+    )
+    path_mixed = _write_yaml(tmp_path / "mixed", "bad.yaml", mixed)
+    _assert_load_error(tmp_path / "mixed", path_mixed.name, "browser_boundary")
+
+    probe_with_approve = _scenario_data(
+        actions=[
+            {"id": "boundary", "type": "browser_boundary", "probe": "stale_ref"},
+            {"id": "approve", "type": "approve"},
+        ]
+    )
+    path_probe_approve = _write_yaml(
+        tmp_path / "probe_approve", "bad.yaml", probe_with_approve
+    )
+    _assert_load_error(
+        tmp_path / "probe_approve", path_probe_approve.name, "exactly one create_run"
+    )
+
+    probe_bad_probe = _scenario_data(
+        actions=[
+            {"id": "boundary", "type": "browser_boundary", "probe": "made_up"}
+        ]
+    )
+    path_probe = _write_yaml(tmp_path / "probe_bad", "bad.yaml", probe_bad_probe)
+    _assert_load_error(tmp_path / "probe_bad", path_probe.name, "probe")
+
+    probe_extra = _scenario_data(
+        actions=[
+            {
+                "id": "boundary",
+                "type": "browser_boundary",
+                "probe": "stale_ref",
+                "bogus": True,
+            }
+        ]
+    )
+    path_probe_extra = _write_yaml(tmp_path / "probe_extra", "bad.yaml", probe_extra)
+    _assert_load_error(tmp_path / "probe_extra", path_probe_extra.name, "bogus")
+
+
+def test_load_scenarios_validates_new_check_fields_and_action_references(
+    tmp_path: Path,
+) -> None:
+    bad_field = _runtime_scenario_data(
+        checks=[
+            {
+                "type": "approval_card_field_is",
+                "field": "token",
+                "expected": "x",
+            }
+        ]
+    )
+    path_field = _write_yaml(tmp_path / "field", "bad.yaml", bad_field)
+    _assert_load_error(tmp_path / "field", path_field.name, "field")
+
+    bad_expected = _runtime_scenario_data(
+        checks=[
+            {
+                "type": "approval_card_field_is",
+                "field": "quote_version",
+                "expected": [1],
+            }
+        ]
+    )
+    path_expected = _write_yaml(tmp_path / "expected", "bad.yaml", bad_expected)
+    _assert_load_error(tmp_path / "expected", path_expected.name, "expected")
+
+    bad_probe_ref = _scenario_data(
+        actions=[
+            {"id": "boundary", "type": "browser_boundary", "probe": "stale_ref"}
+        ],
+        checks=[
+            {
+                "type": "browser_boundary_passed",
+                "action": "missing_boundary",
+                "expected": True,
+            }
+        ],
+    )
+    path_ref = _write_yaml(tmp_path / "probe_ref", "bad.yaml", bad_probe_ref)
+    _assert_load_error(tmp_path / "probe_ref", path_ref.name, "unknown action")
+
+    bad_passed_expected = _scenario_data(
+        actions=[
+            {"id": "boundary", "type": "browser_boundary", "probe": "stale_ref"}
+        ],
+        checks=[
+            {
+                "type": "browser_boundary_passed",
+                "action": "boundary",
+                "expected": "not-a-bool",
+            }
+        ],
+    )
+    path_passed = _write_yaml(
+        tmp_path / "probe_passed", "bad.yaml", bad_passed_expected
+    )
+    _assert_load_error(
+        tmp_path / "probe_passed", path_passed.name, "expected"
+    )
+
+    bad_reconfirm_ref = _runtime_scenario_data(
+        actions=[
+            {"id": "agent_run", "type": "agent_run"},
+            {"id": "reconfirm", "type": "reconfirm"},
+        ],
+        checks=[
+            {"type": "http_status_is", "action": "missing_reconfirm", "expected": 200}
+        ],
+    )
+    path_reconfirm_ref = _write_yaml(
+        tmp_path / "reconfirm_ref", "bad.yaml", bad_reconfirm_ref
+    )
+    _assert_load_error(
+        tmp_path / "reconfirm_ref", path_reconfirm_ref.name, "unknown action"
+    )
 
 
 def test_load_gate_requires_frozen_true(tmp_path: Path) -> None:

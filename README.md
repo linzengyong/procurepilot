@@ -4,7 +4,7 @@
 
 ProcurePilot 是一个面向企业采购场景的有界浏览器 Agent 平台：它能在受控商城之间比价、按采购政策推荐商品、在人工确认与审批后提交订单，并在超时、重复提交、页面注入等异常下保证可恢复、可对账、可评估。
 
-> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b / M3a 已完成**：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、Prompt Injection 检测、浏览器边界加固、审计关联键、fixture 新 chaos + reconfirm 端点；现有 10 条 CI eval 10/10 与 Real acceptance 2/2 保持通过。下一步：**M3b**（在 M3a 接口上补新增 eval 场景、probe/check 扩展与 CI/Real 回归，完成 M3）。
+> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b / M3a / M3b 已完成，M3 完成**：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、Prompt Injection 检测、浏览器边界加固、审计关联键、fixture 新 chaos + reconfirm 端点；M3b eval 扩展为 **16 条场景**（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条未篡改），新增 `reconfirm`/`browser_boundary` 真实 Chromium probes、`approval_card_field_is`/`browser_boundary_passed`/`no_pii_or_secret_leak`、`sensitive_scan`；真实 MySQL/Redis/fixture/Chromium CI 16/16、Real acceptance 2/2、gate passed。下一步：**M4**（RAG 政策库/Embedding/轻量模型调用层 + 5 条 RAG 场景）。
 
 ---
 
@@ -67,12 +67,15 @@ ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判
 - [n8n DevOps 门禁 ADR](docs/adr/0002-n8n-devops-gate.md) —— n8n 是 Post-MVP 外部 advisory 门禁
 - [Fixture 安全契约](docs/design/security-contract.md) —— 幂等/审批 token/条件提交/对账/审计
 - [评测协议](docs/design/eval-protocol.md) —— 三层测试、30 条场景、pass^k、Gate 阈值
-- [Eval 使用说明](eval/README.md) —— 场景 schema、runtime actions/ci_model/checks、runtime 证据、runner CLI（ci/real）、报告格式、已冻结 gate
+- [Eval 使用说明](eval/README.md) —— 16 条场景、schema、reconfirm/browser_boundary actions、真实 Chromium probes、新 checks/invariant、sensitive_scan、runtime/证据/报告格式、runner CLI（ci/real）、已冻结 gate
 - [M1b2 CI 评测摘要](docs/eval/m1b2-ci-summary.md) —— 5 条初始场景的真实运行结果与证据来源
 - [M2b CI 评测摘要](docs/eval/m2b-ci-summary.md) —— 10 条场景（真实 MySQL/Redis/fixture/Chromium + scripted provider）真实 10/10 结果与证据
 - [M2b Real 验收摘要](docs/eval/m2b-real-summary.md) —— 真实 `deepseek-flash` + Chromium acceptance 子集（含预算暂停→resume 重新 observe）脱敏结果
-- [后端说明](backend/README.md) —— API/错误码/审计/Redis Lua 限流/runtime（Finding 2）/M3a 安全核心（审批卡/interrupt/Gateway/reconfirm/注入/浏览器/审计关联键）
+- [M3b CI 评测摘要](docs/eval/m3b-ci-summary.md) —— 16 条场景（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4）真实 16/16 结果与证据
+- [M3b Real 验收摘要](docs/eval/m3b-real-summary.md) —— 真实 `deepseek-flash` + Chromium acceptance 2/2 脱敏结果
+- [后端说明](backend/README.md) —— API/错误码/审计/Redis Lua 限流/runtime/M3a 安全核心（审批卡/interrupt/Gateway/reconfirm/注入/浏览器/审计关联键）/M3b 评测扩展
 - [M3a Handoff](docs/handoff/M3a.md) —— M3a 安全核心交付、验证与给 M3b 的接口
+- [M3b Handoff](docs/handoff/M3b.md) —— M3b 16 场景/探针/敏感扫描交付、真实验证与给 M4 的接口
 - [AI-Native 开发方式](docs/ai-native.md) —— opencode 开发 + 人工审核的工作流
 - [n8n 门禁搭建说明](infra/n8n/README.md) —— Post-MVP 参考，导入、安全、license
 - [任务拆分 M0–M8](docs/tasks/M0-M8.md) —— 10 周交付与 Gate
