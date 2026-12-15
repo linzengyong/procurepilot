@@ -1,7 +1,7 @@
 # M2a Handoff — Agent Runtime 核心（LangGraph + DeepSeek + PolicyEngine + 浏览器/工具 + Checkpoint/预算 + 扩展缝）
 
 - 分支：`feat/m2a-agent-runtime`（基于 `main` `9f16a5f`；未推送、未改 `main`）
-- Commits：`13d14f1`（runtime 核心实现）、`f065db3`（单元/浏览器/MySQL 测试）、`aa40149`（CI/env/README/AGENTS）；本 handoff 为后续 docs 提交（HEAD 见 `git log`）
+- Commits：`13d14f1`（runtime 核心实现）、`f065db3`（单元/浏览器/MySQL 测试）、`aa40149`（CI/env/README/AGENTS）、`fa7ab77`（M2a handoff）、`4e92dd8`（review-fix：resume 崩溃安全重试 + run.completed）；本 handoff 更新为后续 docs 提交（HEAD 见 `git log`）
 - 范围：backend agent/model/integrations/app/runtime_service + 新测试 + scripts/real_model_probe.py + CI/env/文档；**未改**合同/ADR/设计/fixture/`.env`；M2b（5 条新 eval 场景、Real 验收、gate 冻结）未做
 - 新增依赖（仅批准项）：`langgraph 1.3.3`、`langgraph-checkpoint-mysql 3.0.0`、`playwright 1.66.0`、`langchain-core 1.9.5`（MIT/官方生态；无 openai/anthropic/mcp/chromadb/n8n 包）
 
@@ -20,8 +20,8 @@
 
 - `uv run ruff check backend/ fixture/ eval/ tests/`：`All checks passed!`
 - `uv run mypy backend/ fixture/ eval/ tests/`：`Success: no issues found in 88 source files`
-- `uv run pytest -m "not mysql" -q`：**215 passed, 19 deselected**（含真实 Chromium 5 个 `browser` 测试与 11 个 runtime 单测）
-- `TEST_DATABASE_URL=...procurepilot_test TEST_REDIS_URL=... TEST_FIXTURE_DATABASE_URL=...procurepilot_fixture_eval uv run pytest -m mysql -q`：**19 passed, 215 deselected**（真实 MySQL 8.4 + Redis 7 + fixture + Chromium；含 `.setup()` 幂等/建表、runtime happy→M1 approve 1 单、reject 0 单、预算 paused→销毁重建 app→resume 重新 observe 无重复 draft/approval、双审计链 valid、无密钥/token/PII 扫描）
+- `uv run pytest -m "not mysql" -q`：**217 passed, 20 deselected**（review-fix 后；含真实 Chromium 5 个 `browser` 测试、runtime 单测/崩溃 resume/事件顺序）
+- `TEST_DATABASE_URL=...procurepilot_test TEST_REDIS_URL=... TEST_FIXTURE_DATABASE_URL=...procurepilot_fixture_eval uv run pytest -m mysql -q`：**20 passed, 217 deselected**（真实 MySQL 8.4 + Redis 7 + fixture + Chromium；含 `.setup()` 幂等/建表、runtime happy→M1 approve 1 单、reject 0 单、预算 paused→销毁重建 app→resume 重新 observe 无重复 draft/approval、崩溃后 pending 重试跨 app resume、双审计链 valid、无密钥/token/PII 扫描）
 - `uv run python -m eval.run_eval --mode ci --repeat 1`（真实 MySQL/Redis/fixture，**顺序执行**）：**5/5 passed、gate passed、exit 0**（`schema_version: 1.0` 未改）
 - `uv run python scripts/real_model_probe.py`：真实 `deepseek-flash` 成功——structured JSON `proposal_valid=true`、`reasoning_content_present=false`（请求 `thinking={"type":"disabled"}` + `response_format={"type":"json_object"}` + tools + `tool_choice="none"`，约 439ms，prompt 205/completion 38/total 243 tokens）；tool_call `get_draft` `arguments_valid=true`（约 384ms，prompt 321/completion 40/total 361）；对照 `thinking={"type":"enabled"}` 返回 `reasoning_content_present=true`；输出无 key
 - Secret scan：`uv run detect-secrets-hook --baseline .secrets.baseline ...` exit 0（仅 baseline CI 行号更新；无真实 key/`.env` 入库）
@@ -38,6 +38,13 @@
 6. **Checkpoint/PII**：checkpoint state 含恢复所需的合成 shipping/invoice 输入（仅合成 demo 数据；docs 标注生产需加密/保留策略）；steps/audit/logs/events/reports/response 无原始 PII/密钥/审批 token；checkpoint 不含 token/API key。
 7. **测试环境兼容**：批准依赖经 langsmith 传递引入 `httpx2`，Starlette TestClient 返回其 Response，`eval/runner.py` 仅做类型注解 `_response_json(response: Any)` 调整（不改报告行为）；`test_settings_client.py` 用 `_env_file=None` 隔离开发者 `.env`。
 8. **Docker 限制**：backend/fixture 镜像仅安装 Python 包，**未安装 Chromium binary**；容器内 `/api/agent/runs` 浏览器 observe 需后续 M2b/M6 安装浏览器（M1 API/healthz 正常）。
+
+## Review-fix（主 Agent Finding 1/2）
+
+- Commit：`4e92dd8` `fix(runtime): make budget resume crash-safe and emit run.completed`
+- Finding 1（resume 崩溃安全）：`resume_agent_run()` 行锁内将 `result_json["resume_pending"]=true` 与 `paused_budget→planning`/预算窗口/resume step+audit 同事务 commit 后才调用 `invoke_resume`；正常完成由 `finalize_awaiting_approval`/`finalize_failed`/`mark_paused_budget` 及成功返回后兜底清理 pending。若 DB 切换后图执行前/期间遇 `BaseException`（`SystemExit`/`KeyboardInterrupt`/kill），DB 为 `planning + resume_pending + 无 draft/approval`、checkpoint 仍 paused；再次 resume 仅在 `planning && resume_pending && checkpoint 存在 && 无 draft/approval` 时走重试路径：保持 planning 不重复非法迁移，更新预算/窗口/step/audit（`resume_retry=true`/`state_transition_skipped=true`）后重新 `invoke_resume`（新 BrowserContext 重新 observe、不重复 draft/approval、`awaiting_approval`、审计链 valid）；`planning` 无 pending → 409 `run_state_conflict`；pending 但已有 draft/approval → 409 `run_state_conflict`（`reason=resume_pending_side_effects`）拒绝。
+- Finding 2（`run.completed`）：approve 成功且结果 `task_state in {awaiting_payment, completed}` 时，在 `approval.resolved` 之后发 `run.completed`（payload 仅 `approval_id/task_state/stop_reason/order_id?/replayed`）；approve 失败/异常与 reject 路径不发。正常事件顺序更新为 `run.started → approval.required → approval.resolved → run.completed`。
+- Review-fix 验证（本地真实运行）：ruff `All checks passed!`；mypy `88 files` 通过；`pytest -m "not mysql" -q` **217 passed, 20 deselected**；真实 MySQL 8.4/Redis/fixture/Chromium `pytest -m mysql -q` **20 passed, 217 deselected**；新增单测/MySQL 集成覆盖 DB 已 commit 窗口（monkeypatch `invoke_resume` 抛 `SystemExit`）后重新 resume、planning 无 pending 409、pending 已有 draft/approval 409 不重复、事件 4 顺序及无 `run.completed` 路径。未重跑真实 DeepSeek 探针（本次未改模型层）；GitHub Actions 仍未远程实跑；compose 已 down 保留 volume。
 
 ## 未完成 / 给 M2b 的接口
 
