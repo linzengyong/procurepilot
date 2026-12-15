@@ -108,6 +108,7 @@ def create_app(
         clock=clock,
         browser_session_factory=browser_session_factory,
     )
+    service.runtime_gate = runtime_service
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:

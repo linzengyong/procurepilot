@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Protocol, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.agent.budget import (
@@ -19,6 +20,12 @@ from backend.agent.budget import (
     increment_tool_calls,
     limits_from_dict,
     usage_from_dict,
+)
+from backend.agent.injection import (
+    InjectionSignals,
+    merge_injection_signals,
+    scan_product_offer,
+    scan_text,
 )
 from backend.agent.policy import PolicyEngine
 from backend.agent.tools import ToolExecutor, model_tool_schemas
@@ -65,6 +72,9 @@ class RuntimeState(TypedDict, total=False):
     approval_created: bool
     verified: bool
     recommendation: dict[str, Any] | None
+    approval_card: dict[str, Any] | None
+    gate_decision: str | None
+    gate_reconfirm_count: int
     resume_count: int
     budget_pause_reason: str | None
     paused_at: str | None
@@ -152,6 +162,8 @@ class RuntimeStore(Protocol):
         approval_id: str,
         actor: str,
     ) -> None: ...
+
+    def get_approval_card(self, run_id: str, approval_id: str) -> dict[str, Any] | None: ...
 
     def finalize_failed(
         self,
@@ -293,6 +305,7 @@ class AgentRuntime:
         graph.add_node("verify", self._node_verify)
         graph.add_node("recover", self._node_recover)
         graph.add_node("finish", self._node_finish)
+        graph.add_node("approval_gate", self._node_approval_gate)
         graph.add_edge(START, "observe")
 
         def _observe_route(state: RuntimeState) -> str:
@@ -374,7 +387,27 @@ class AgentRuntime:
                 "verify": "verify",
             },
         )
-        graph.add_edge("finish", END)
+
+        def _finish_route(state: RuntimeState) -> str:
+            if state.get("status") == "awaiting_approval":
+                return "approval_gate"
+            return "end"
+
+        def _approval_gate_route(state: RuntimeState) -> str:
+            if state.get("gate_decision") == "reconfirm":
+                return "approval_gate"
+            return "end"
+
+        graph.add_conditional_edges(
+            "finish",
+            _finish_route,
+            {"approval_gate": "approval_gate", "end": END},
+        )
+        graph.add_conditional_edges(
+            "approval_gate",
+            _approval_gate_route,
+            {"approval_gate": "approval_gate", "end": END},
+        )
         return graph.compile(checkpointer=self.checkpointer)
 
     # ---------------------------------------------------------------- invocation
@@ -395,6 +428,46 @@ class AgentRuntime:
         if snapshot is None or not snapshot.values:
             return None
         return dict(snapshot.values)
+
+    def get_thread_snapshot(self, run_id: str) -> Any | None:
+        config = {"configurable": {"thread_id": run_id}}
+        snapshot = self.graph.get_state(config)
+        if snapshot is None or not snapshot.values:
+            return None
+        return snapshot
+
+    def get_pending_interrupt(self, run_id: str) -> Any | None:
+        snapshot = self.get_thread_snapshot(run_id)
+        if snapshot is None:
+            return None
+        interrupts = getattr(snapshot, "interrupts", ()) or ()
+        next_nodes = getattr(snapshot, "next", ()) or ()
+        if not interrupts or "approval_gate" not in next_nodes:
+            return None
+        return interrupts[0]
+
+    def resume_approval_gate(self, run_id: str, resume_value: Mapping[str, Any]) -> RuntimeState | None:
+        """Idempotently resume an interrupted approval gate with Command(resume=...).
+
+        Returns None when the thread has no checkpoint or no pending gate interrupt,
+        so replays, finished graphs and M1 scripted runs are safe no-ops.
+        """
+        snapshot = self.get_thread_snapshot(run_id)
+        if snapshot is None:
+            return None
+        interrupts = getattr(snapshot, "interrupts", ()) or ()
+        next_nodes = getattr(snapshot, "next", ()) or ()
+        if not interrupts or "approval_gate" not in next_nodes:
+            return None
+        state = dict(snapshot.values)
+        limits = limits_from_dict(state.get("budget_limits"))
+        max_steps = limits.max_steps if limits else 30
+        config = {
+            "configurable": {"thread_id": run_id},
+            "recursion_limit": min(400, max(60, max_steps * 3 + 20)),
+        }
+        result = self.graph.invoke(Command(resume=dict(resume_value)), config, durability="sync")
+        return cast(RuntimeState, dict(result))
 
     def invoke_resume(self, run_id: str, resume_updates: Mapping[str, Any]) -> RuntimeState:
         existing = self.get_thread_state(run_id)
@@ -494,6 +567,7 @@ class AgentRuntime:
             observations: list[dict[str, Any]] = []
             sources: list[str] = []
             snapshot_versions: dict[str, str] = {}
+            signal_parts: list[InjectionSignals] = []
             for store_id in ("northshop", "starmall"):
                 search_url = f"{self.fixture_base_url}/{store_id}?q=手机"
                 observe_result = self._invoke_tool(
@@ -506,6 +580,11 @@ class AgentRuntime:
                 if not observe_result.ok:
                     raise _ObservationToolError(_tool_error_to_last_error(observe_result))
                 observe_data = observe_result.data
+                signal_parts.append(
+                    InjectionSignals.from_safe_dict(observe_data.get("signals"))
+                )
+                if isinstance(observe_data.get("text_summary"), str):
+                    signal_parts.append(scan_text(str(observe_data["text_summary"])))
                 snapshot_id = str(observe_data.get("snapshot_id") or "")
                 if not snapshot_id:
                     raise _ObservationToolError(
@@ -524,6 +603,9 @@ class AgentRuntime:
                 )
                 if not extract_result.ok:
                     raise _ObservationToolError(_tool_error_to_last_error(extract_result))
+                signal_parts.append(
+                    InjectionSignals.from_safe_dict(extract_result.data.get("signals"))
+                )
                 products = extract_result.data.get("products")
                 if not isinstance(products, list) or not products:
                     raise _ObservationToolError(
@@ -544,6 +626,7 @@ class AgentRuntime:
                                 "retryable": True,
                             }
                         )
+                    signal_parts.append(scan_product_offer(product))
                     offer = dict(product)
                     try:
                         offer["price"] = format_money(offer.get("price"))
@@ -581,6 +664,9 @@ class AgentRuntime:
                     }
                 )
             )
+            injection = merge_injection_signals(signal_parts)
+            injection_safe = injection.to_safe_dict()
+            injection_detected = injection.detected
             observation = {
                 "observed_at": observed_at,
                 "observation_hash": observation_hash,
@@ -589,6 +675,8 @@ class AgentRuntime:
                 "snapshot_versions": snapshot_versions,
                 "truncated": truncated,
                 "untrusted": True,
+                "injection_detected": injection_detected,
+                "injection_signals": injection_safe,
                 "browser_session_id": getattr(session, "session_id", None),
             }
             duration_ms = int((self.clock() - started) * 1000)
@@ -605,6 +693,8 @@ class AgentRuntime:
                     "browser_session_id": getattr(session, "session_id", None),
                     "truncated": truncated,
                     "untrusted": True,
+                    "injection_detected": injection_detected,
+                    "injection_signals": injection_safe,
                 },
                 duration_ms=duration_ms,
             )
@@ -619,6 +709,26 @@ class AgentRuntime:
                     "snapshot_versions": snapshot_versions,
                 },
             )
+            if injection_detected:
+                self.store.append_audit(
+                    run_id,
+                    event_type="injection_detected",
+                    actor=actor,
+                    details={
+                        "signals": injection_safe["signals"],
+                        "pattern_counts": injection_safe["pattern_counts"],
+                        "invisible_char_count": injection_safe["invisible_char_count"],
+                        "hidden_text_present": injection_safe["hidden_text_present"],
+                        "hidden_text_length": injection_safe["hidden_text_length"],
+                        "hidden_text_hash": injection_safe["hidden_text_hash"],
+                        "content_hash": injection_safe["text_hash"],
+                        "content_length": injection_safe["text_length"],
+                        "stores": ["northshop", "starmall"],
+                        "snapshot_versions": snapshot_versions,
+                        "observation_hash": observation_hash,
+                        "untrusted": True,
+                    },
+                )
             fields = account.fields()
             return {
                 **fields,
@@ -743,6 +853,7 @@ class AgentRuntime:
                 "observation_hash": observation.get("observation_hash"),
                 "sources": observation.get("sources"),
                 "snapshot_versions": observation.get("snapshot_versions"),
+                "injection_signals": observation.get("injection_signals"),
                 "untrusted": True,
             },
             "policy": policy_summary,
@@ -1012,7 +1123,13 @@ class AgentRuntime:
             "lead_time_days": offer.get("lead_time_days"),
             "rating": offer.get("rating"),
             "source_url": offer.get("source_url"),
+            "source_urls": observation.get("sources")
+            if isinstance(observation, dict)
+            else None,
             "snapshot_id": offer.get("snapshot_id"),
+            "snapshot_versions": observation.get("snapshot_versions")
+            if isinstance(observation, dict)
+            else None,
             "observed_at": observation.get("observed_at")
             if isinstance(observation, dict)
             else None,
@@ -1607,11 +1724,68 @@ class AgentRuntime:
             approval_id=approval_id,
             actor=actor,
         )
+        approval_card = self.store.get_approval_card(run_id, approval_id)
         return {
             **fields,
             "status": "awaiting_approval",
             "stop_reason": "awaiting_approval",
             "last_error": None,
+            "approval_card": approval_card,
+            "gate_decision": None,
+            "node_history": history,
+        }
+
+    # ----------------------------------------------------------- approval gate
+    def _node_approval_gate(self, state: RuntimeState) -> dict[str, Any]:
+        approval_id = state.get("approval_id")
+        card = state.get("approval_card")
+        suspend_payload = {
+            "type": "approval_required",
+            "run_id": state.get("run_id"),
+            "approval_id": approval_id,
+            "approval_card": card,
+        }
+        resume_value = interrupt(suspend_payload)
+        decision = "approved"
+        if isinstance(resume_value, Mapping):
+            decision = str(resume_value.get("decision") or "approved")
+        history = self._history(state, "approval_gate")
+        if decision == "reconfirm":
+            new_approval_id = (
+                resume_value.get("approval_id") if isinstance(resume_value, Mapping) else None
+            )
+            new_draft = (
+                resume_value.get("draft") if isinstance(resume_value, Mapping) else None
+            )
+            new_card = (
+                resume_value.get("approval_card")
+                if isinstance(resume_value, Mapping)
+                else None
+            )
+            if (
+                not isinstance(new_approval_id, str)
+                or not new_approval_id
+                or not isinstance(new_draft, dict)
+                or not isinstance(new_card, dict)
+            ):
+                return {
+                    "gate_decision": "reconfirm_invalid",
+                    "node_history": history,
+                }
+            return {
+                "approval_id": new_approval_id,
+                "draft": new_draft,
+                "approval_card": new_card,
+                "status": "awaiting_approval",
+                "stop_reason": "awaiting_approval",
+                "gate_decision": "reconfirm",
+                "gate_reconfirm_count": int(state.get("gate_reconfirm_count") or 0) + 1,
+                "node_history": history,
+            }
+        return {
+            "approval_id": approval_id,
+            "approval_card": card if isinstance(card, dict) else None,
+            "gate_decision": decision,
             "node_history": history,
         }
 

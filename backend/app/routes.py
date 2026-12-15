@@ -66,6 +66,16 @@ def create_router(
             user=user, run_id=run_id, payload=payload
         )
 
+    @router.post("/api/runs/{run_id}/reconfirm")
+    def reconfirm_run(
+        run_id: str,
+        user: Annotated[DemoUser, Depends(require_role("employee"))],
+    ) -> dict[str, Any]:
+        service.enforce_rate_limit(
+            "run_reconfirm", user.username, settings.rate_limit_create_run_max
+        )
+        return service.reconfirm_run(user=user, run_id=run_id)
+
     @router.get("/api/runs")
     def list_runs(
         _user: Annotated[DemoUser, Depends(get_demo_user)],

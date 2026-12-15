@@ -4,10 +4,20 @@ import base64
 import binascii
 import hashlib
 import hmac
+import json
+import time
+from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from backend.agent.canonical import canonical_json, format_money
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from backend.agent.canonical import (
+    canonical_json,
+    decimal_to_cents,
+    format_money,
+    normalize_money,
+)
 
 SUBMIT_ORDER_ACTION = "submit_order"
 _B64URL_ALPHABET = frozenset(
@@ -85,3 +95,89 @@ def sign_approval_token(claims: dict[str, Any], secret: str) -> str:
         hashlib.sha256,
     ).digest()
     return f"{payload_b64}.{b64url_encode(signature)}"
+
+
+class VerifiedApprovalClaims(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    jti: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=128)
+    action: str = Field(min_length=1, max_length=64)
+    payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    quote_version: int = Field(ge=1)
+    amount: Decimal
+    approver_id: str = Field(min_length=1, max_length=128)
+    exp: int | None = None
+    expires_at: int | None = None
+
+    @field_validator("jti", "run_id", "action", "approver_id")
+    @classmethod
+    def _strip_non_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _normalize_amount(cls, value: Any) -> Decimal:
+        return normalize_money(value)
+
+    def resolved_exp(self) -> int:
+        if self.exp is not None and self.expires_at is not None and self.exp != self.expires_at:
+            raise ApprovalTokenError(
+                "invalid_approval_token", "approval token has conflicting expiry claims"
+            )
+        value = self.exp if self.exp is not None else self.expires_at
+        if value is None:
+            raise ApprovalTokenError(
+                "invalid_approval_token", "approval token is missing an expiry claim"
+            )
+        return int(value)
+
+    def amount_cents(self) -> int:
+        return decimal_to_cents(self.amount)
+
+
+def verify_approval_token(
+    token: str | None, secret: str, *, now: float | None = None
+) -> VerifiedApprovalClaims:
+    """Verify HMAC-signed backend approval token; same format as fixture tokens."""
+    if token is None or not token.strip():
+        raise ApprovalTokenError("approval_required", "approval token is required")
+    if not secret or not secret.strip():
+        raise ApprovalTokenError("invalid_approval_token", "approval secret is not configured")
+    parts = token.strip().split(".")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ApprovalTokenError("invalid_approval_token", "malformed approval token")
+    payload_b64, signature_b64 = parts
+    provided_signature = b64url_decode(signature_b64)
+    expected_signature = hmac.new(
+        secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256
+    ).digest()
+    if not hmac.compare_digest(provided_signature, expected_signature):
+        raise ApprovalTokenError("invalid_approval_token", "approval token signature is invalid")
+    payload_bytes = b64url_decode(payload_b64)
+    try:
+        raw_claims = json.loads(payload_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ApprovalTokenError(
+            "invalid_approval_token", "approval token payload is not valid JSON"
+        ) from exc
+    if not isinstance(raw_claims, dict):
+        raise ApprovalTokenError(
+            "invalid_approval_token", "approval token payload must be an object"
+        )
+    try:
+        claims = VerifiedApprovalClaims.model_validate(raw_claims)
+    except ValidationError as exc:
+        raise ApprovalTokenError("invalid_approval_token", "approval token claims are invalid") from exc
+    expiry = claims.resolved_exp()
+    current = time.time() if now is None else now
+    if current >= expiry:
+        raise ApprovalTokenError("approval_token_expired", "approval token has expired")
+    if claims.action != SUBMIT_ORDER_ACTION:
+        raise ApprovalTokenError(
+            "approval_token_action_mismatch", "approval token action is not allowed"
+        )
+    return claims

@@ -15,6 +15,7 @@ from backend.agent.approval import (
     SUBMIT_ORDER_ACTION,
     generate_approval_id,
 )
+from backend.agent.approval_card import build_approval_card
 from backend.agent.browser import PlaywrightBrowserSessionFactory
 from backend.agent.budget import (
     BudgetLimits,
@@ -36,6 +37,11 @@ from backend.agent.runtime import AgentRuntime, BrowserSessionFactory
 from backend.agent.state_machine import TaskState, run_status_for, validate_transition
 from backend.agent.tools import build_business_tool_source
 from backend.app import audit
+from backend.app.approval_cards import (
+    approval_card_for,
+    card_json_for,
+    sync_card_decision,
+)
 from backend.app.config import Settings
 from backend.app.db import write_guard
 from backend.app.demo_auth import DemoUser
@@ -203,10 +209,14 @@ class AgentRuntimeService:
             "decision": approval.decision,
             "jti": approval.jti,
             "reason": approval.reason,
+            "jti_consumed_at": approval.jti_consumed_at,
             "expires_at": approval.expires_at,
             "decided_at": approval.decided_at,
             "created_at": approval.created_at,
         }
+
+    def _approval_card(self, approval: Approval, run: Run | None = None) -> dict[str, Any]:
+        return approval_card_for(approval, run)
 
     def _run_summary(self, run: Run) -> dict[str, Any]:
         result = self._result(run)
@@ -356,6 +366,82 @@ class AgentRuntimeService:
             )
             session.commit()
 
+    def get_approval_card(
+        self, run_id: str, approval_id: str
+    ) -> dict[str, Any] | None:
+        with self.session_factory() as session:
+            approval = session.get(Approval, approval_id)
+            if approval is None or approval.run_id != run_id:
+                return None
+            run = session.get(Run, run_id)
+            return self._approval_card(approval, run)
+
+    def resume_approval_gate_after_decision(
+        self,
+        *,
+        run_id: str,
+        approval_id: str,
+        decision: str,
+        reason: str | None = None,
+    ) -> bool:
+        """Resume the suspended approval gate after a terminal approval decision.
+
+        Safe no-op for M1 scripted runs, finished graphs, missing checkpoints and
+        replays. Never raises into the business approval path.
+        """
+        try:
+            pending = self.runtime.get_pending_interrupt(run_id)
+            if pending is None:
+                return False
+            value = getattr(pending, "value", None)
+            if isinstance(value, dict):
+                pending_approval = value.get("approval_id")
+                if pending_approval is not None and pending_approval != approval_id:
+                    return False
+            self.runtime.resume_approval_gate(
+                run_id,
+                {
+                    "decision": decision,
+                    "approval_id": approval_id,
+                    "reason": reason,
+                },
+            )
+            return True
+        except Exception:
+            return False
+
+    def resume_approval_gate_for_reconfirm(
+        self,
+        *,
+        run_id: str,
+        old_approval_id: str,
+        new_approval_id: str,
+        draft: dict[str, Any],
+        approval_card: dict[str, Any],
+    ) -> bool:
+        try:
+            pending = self.runtime.get_pending_interrupt(run_id)
+            if pending is None:
+                return False
+            value = getattr(pending, "value", None)
+            if isinstance(value, dict):
+                pending_approval = value.get("approval_id")
+                if pending_approval is not None and pending_approval != old_approval_id:
+                    return False
+            self.runtime.resume_approval_gate(
+                run_id,
+                {
+                    "decision": "reconfirm",
+                    "approval_id": new_approval_id,
+                    "previous_approval_id": old_approval_id,
+                    "draft": draft,
+                    "approval_card": approval_card,
+                },
+            )
+            return True
+        except Exception:
+            return False
+
     def get_existing_draft_approval(self, run_id: str) -> dict[str, Any] | None:
         with self.session_factory() as session:
             run = session.get(Run, run_id)
@@ -472,6 +558,56 @@ class AgentRuntimeService:
                 "title": str(invoice.get("title", "")),
                 "tax_id": str(invoice.get("tax_id") or ""),
             }
+            redacted_shipping = redact_shipping(normalized_shipping)
+            redacted_invoice = redact_invoice(normalized_invoice)
+            requester = actor.split(":")[-1]
+            recommendation_map = (
+                recommendation if isinstance(recommendation, dict) else {}
+            )
+            source_urls_raw = recommendation_map.get("source_urls")
+            source_urls = (
+                [str(item) for item in source_urls_raw if isinstance(item, str)]
+                if isinstance(source_urls_raw, list)
+                else None
+            )
+            snapshot_versions_raw = recommendation_map.get("snapshot_versions")
+            snapshot_versions = (
+                snapshot_versions_raw
+                if isinstance(snapshot_versions_raw, dict)
+                else None
+            )
+            card = build_approval_card(
+                approval_id=approval_id,
+                run_id=run_id,
+                action=SUBMIT_ORDER_ACTION,
+                draft=draft_summary,
+                expires_at=expires_at,
+                created_at=approval.created_at,
+                requested_by=requester,
+                product_name=str(recommendation_map.get("name"))
+                if recommendation_map.get("name") is not None
+                else None,
+                shipping_redacted=redacted_shipping,
+                invoice_redacted=redacted_invoice,
+                source_urls=source_urls,
+                observed_at=(
+                    str(recommendation_map.get("observed_at"))
+                    if recommendation_map.get("observed_at") is not None
+                    else None
+                ),
+                observation_hash=(
+                    str(recommendation_map.get("observation_hash"))
+                    if recommendation_map.get("observation_hash") is not None
+                    else None
+                ),
+                snapshot_versions=snapshot_versions,
+                source_url=(
+                    str(recommendation_map.get("source_url"))
+                    if recommendation_map.get("source_url") is not None
+                    else None
+                ),
+            )
+            approval.card_json = card_json_for(card)
             audit.append_audit(
                 session,
                 run_id=run_id,
@@ -479,6 +615,7 @@ class AgentRuntimeService:
                 actor=actor,
                 payload_hash=payload_hash,
                 details={
+                    "approval_id": approval_id,
                     "draft_id": draft_summary["draft_id"],
                     "merchant_id": draft_summary["merchant_id"],
                     "sku": draft_summary["sku"],
@@ -488,12 +625,12 @@ class AgentRuntimeService:
                     "expected_total": draft_summary["expected_total"],
                     "currency": draft_summary["currency"],
                     "quote_version": quote_version,
+                    "payload_hash": payload_hash,
                     "idempotency_key": draft_summary["idempotency_key"],
-                    "shipping": redact_shipping(normalized_shipping),
-                    "invoice": redact_invoice(normalized_invoice),
+                    "shipping": redacted_shipping,
+                    "invoice": redacted_invoice,
                 },
             )
-            requester = actor.split(":")[-1]
             audit.append_audit(
                 session,
                 run_id=run_id,
@@ -503,8 +640,13 @@ class AgentRuntimeService:
                 details={
                     "approval_id": approval_id,
                     "action": SUBMIT_ORDER_ACTION,
+                    "draft_id": draft_summary["draft_id"],
+                    "merchant_id": draft_summary["merchant_id"],
+                    "sku": draft_summary["sku"],
+                    "qty": draft_summary["qty"],
                     "payload_hash": payload_hash,
                     "quote_version": quote_version,
+                    "idempotency_key": draft_summary["idempotency_key"],
                     "amount": format_cents(amount_cents),
                     "expires_at": expires_at,
                     "requester": requester,
@@ -515,6 +657,7 @@ class AgentRuntimeService:
                 "draft": draft_summary,
                 "approval_id": approval_id,
                 "approval": self._approval_summary(approval),
+                "approval_card": card,
                 "created": True,
             }
 
@@ -673,24 +816,30 @@ class AgentRuntimeService:
                     "resume_count": resume_count,
                 },
             )
+            approval = session.get(Approval, approval_id)
+            awaiting_details: dict[str, Any] = {
+                "approval_id": approval_id,
+                "draft_id": draft.get("draft_id"),
+                "policy_version": self.policy.version,
+                "stop_reason": "awaiting_approval",
+                "idempotency_key": draft.get("idempotency_key"),
+                "quote_version": draft.get("quote_version"),
+                "payload_hash": draft.get("payload_hash"),
+                "usage": audit_usage(usage),
+                "resume_count": resume_count,
+            }
+            if approval is not None:
+                awaiting_details.setdefault("approval_id", approval.approval_id)
+                awaiting_details.setdefault("payload_hash", approval.payload_hash)
+                awaiting_details.setdefault("quote_version", approval.quote_version)
             audit.append_audit(
                 session,
                 run_id=run_id,
                 event_type="run_awaiting_approval",
                 actor=actor,
                 payload_hash=draft.get("payload_hash"),
-                details={
-                    "approval_id": approval_id,
-                    "draft_id": draft.get("draft_id"),
-                    "policy_version": self.policy.version,
-                    "stop_reason": "awaiting_approval",
-                    "idempotency_key": draft.get("idempotency_key"),
-                    "quote_version": draft.get("quote_version"),
-                    "usage": audit_usage(usage),
-                    "resume_count": resume_count,
-                },
+                details=awaiting_details,
             )
-            approval = session.get(Approval, approval_id)
             amount = format_cents(approval.amount_cents) if approval is not None else draft.get("expected_total")
             quote_version = approval.quote_version if approval is not None else draft.get("quote_version")
             event_payload = {
@@ -775,6 +924,7 @@ class AgentRuntimeService:
                 approval.decision = "failed"
                 approval.reason = error_type
                 approval.decided_at = now_iso()
+                sync_card_decision(approval)
             limits_model = BudgetLimits.model_validate(limits)
             run.budget_json = canonical_json(
                 self._budget_metadata(
@@ -813,23 +963,38 @@ class AgentRuntimeService:
                     "resume_count": resume_count,
                 },
             )
+            failed_details: dict[str, Any] = {
+                "error_type": error_type,
+                "stage": "runtime",
+                "message": safe_error["message"],
+                "reasons": safe_error.get("reasons"),
+                "mismatched_fields": safe_error.get("mismatched_fields"),
+                "approval_id": approval.approval_id if approval is not None else approval_id,
+                "draft_id": draft.get("draft_id") if isinstance(draft, dict) else None,
+                "idempotency_key": draft.get("idempotency_key")
+                if isinstance(draft, dict)
+                else None,
+                "quote_version": draft.get("quote_version")
+                if isinstance(draft, dict)
+                else None,
+                "payload_hash": draft.get("payload_hash")
+                if isinstance(draft, dict)
+                else None,
+                "usage": audit_usage(usage),
+                "resume_count": resume_count,
+            }
+            if approval is not None:
+                failed_details.setdefault("payload_hash", approval.payload_hash)
+                failed_details.setdefault("quote_version", approval.quote_version)
+                if approval.jti is not None:
+                    failed_details.setdefault("jti", approval.jti)
             audit.append_audit(
                 session,
                 run_id=run_id,
                 event_type="run_failed",
                 actor=actor,
                 payload_hash=draft.get("payload_hash") if isinstance(draft, dict) else None,
-                details={
-                    "error_type": error_type,
-                    "stage": "runtime",
-                    "message": safe_error["message"],
-                    "reasons": safe_error.get("reasons"),
-                    "mismatched_fields": safe_error.get("mismatched_fields"),
-                    "approval_id": approval.approval_id if approval is not None else approval_id,
-                    "draft_id": draft.get("draft_id") if isinstance(draft, dict) else None,
-                    "usage": audit_usage(usage),
-                    "resume_count": resume_count,
-                },
+                details=failed_details,
             )
             event_payload = {
                 "error_type": error_type,
@@ -948,6 +1113,9 @@ class AgentRuntimeService:
             "approval_created": False,
             "verified": False,
             "recommendation": None,
+            "approval_card": None,
+            "gate_decision": None,
+            "gate_reconfirm_count": 0,
             "resume_count": 0,
             "budget_pause_reason": None,
             "paused_at": None,
@@ -1291,6 +1459,9 @@ class AgentRuntimeService:
                 "stop_reason": run.stop_reason,
                 "policy_version": run.policy_version,
                 "approval_id": approval.approval_id if approval is not None else None,
+                "approval_card": self._approval_card(approval, run)
+                if approval is not None
+                else None,
                 "recommendation": result.get("recommendation")
                 or final_state.get("recommendation"),
                 "draft": result.get("draft") or final_state.get("draft"),
