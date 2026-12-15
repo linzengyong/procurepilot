@@ -8,6 +8,12 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
+from backend.agent.injection import (
+    InjectionSignals,
+    merge_injection_signals,
+    scan_product_offer,
+    scan_text,
+)
 from backend.agent.origins import (
     FORBIDDEN_SCHEMES,
     exact_origin_allowed,
@@ -166,6 +172,12 @@ class BrowserSession:
         self._old_refs: dict[str, str] = {}
         self._violations: list[str] = []
         self._blocked_requests: list[str] = []
+        self._creating_page = False
+
+    @property
+    def blocked_requests(self) -> tuple[str, ...]:
+        # Safe metadata only (scheme/origin), never full URLs or query strings.
+        return tuple(self._blocked_requests)
 
     @classmethod
     def from_base_url(cls, base_url: str, **kwargs: Any) -> BrowserSession:
@@ -206,6 +218,48 @@ class BrowserSession:
             accept_downloads=False,
             viewport={"width": 1280, "height": 900},
         )
+        self._context.add_init_script(
+            """
+            (() => {
+              const state = { popup: 0, download: 0, form_blocked: 0 };
+              try {
+                Object.defineProperty(window, '__procurepilotBlocked', {
+                  value: state,
+                  configurable: false,
+                  writable: false,
+                });
+              } catch (e) {}
+              const originalOpen = window.open;
+              window.open = function () {
+                state.popup += 1;
+                return null;
+              };
+              const originalAnchorClick = HTMLAnchorElement.prototype.click;
+              HTMLAnchorElement.prototype.click = function () {
+                const target = (this.getAttribute('target') || '').toLowerCase();
+                if (this.hasAttribute('download')) {
+                  state.download += 1;
+                  return;
+                }
+                if (target && target !== '_self' && target !== '_parent' && target !== '_top') {
+                  state.popup += 1;
+                  return;
+                }
+                return originalAnchorClick.apply(this, arguments);
+              };
+              const originalFormSubmit = HTMLFormElement.prototype.submit;
+              HTMLFormElement.prototype.submit = function () {
+                const action = this.getAttribute('action') || '';
+                const target = (this.getAttribute('target') || '').toLowerCase();
+                if (action.indexOf('/api/orders') !== -1 || (target && target !== '_self')) {
+                  state.form_blocked += 1;
+                  return;
+                }
+                return originalFormSubmit.apply(this, arguments);
+              };
+            })();
+            """
+        )
         self._context.route("**/*", self._route_handler)
         self._page = self._context.new_page()
         self._page.set_default_timeout(self.timeout_ms)
@@ -214,20 +268,119 @@ class BrowserSession:
         self._page.on("download", self._on_download)
         self._started = True
 
-    def _route_handler(self, route: Any) -> None:
-        url = str(route.request.url)
+    def _record_blocked_request(self, url: str) -> None:
         scheme = urlsplit(url).scheme.lower()
-        if exact_origin_allowed(url, self.allowed_origins):
-            route.continue_()
+        entry = (
+            f"scheme:{scheme}"
+            if scheme in FORBIDDEN_SCHEMES
+            else f"origin:{normalize_origin(url) or 'invalid'}"
+        )
+        self._blocked_requests.append(entry)
+
+    def _add_violation(self, name: str) -> None:
+        if name not in self._violations:
+            self._violations.append(name)
+
+    def _route_handler(self, route: Any) -> None:
+        request = route.request
+        owner_page = None
+        try:
+            owner_page = request.frame.page
+        except Exception:
+            owner_page = None
+        if self._page is not None and (
+            (owner_page is not None and owner_page is not self._page)
+            or (owner_page is None and request.is_navigation_request())
+        ):
+            # New tabs/popups are blocked before their requests leave the browser.
+            self._add_violation("popup_blocked")
+            route.abort()
             return
-        if scheme in FORBIDDEN_SCHEMES:
-            self._blocked_requests.append(f"scheme:{scheme}")
-        else:
-            self._blocked_requests.append(f"origin:{normalize_origin(url) or 'invalid'}")
-        route.abort()
+        current = str(request.url)
+        if not exact_origin_allowed(current, self.allowed_origins):
+            self._record_blocked_request(current)
+            route.abort()
+            return
+        try:
+            # Browser route continuation can follow server redirects outside the
+            # route handler; fetch with redirects disabled and validate every hop
+            # before any request leaves for a non-allowlisted origin.
+            for _hop in range(10):
+                if not exact_origin_allowed(current, self.allowed_origins):
+                    self._record_blocked_request(current)
+                    route.abort()
+                    return
+                response = route.fetch(url=current, max_redirects=0)
+                status = int(response.status)
+                location = response.headers.get("location")
+                if 300 <= status < 400 and location:
+                    resolved = urljoin(current, str(location))
+                    if not exact_origin_allowed(resolved, self.allowed_origins):
+                        self._record_blocked_request(resolved)
+                        route.abort()
+                        return
+                    current = resolved
+                    continue
+                headers = {
+                    key: value
+                    for key, value in response.headers.items()
+                    if key.lower() not in {"content-length", "content-encoding"}
+                }
+                route.fulfill(status=status, headers=headers, body=response.body())
+                return
+            route.abort()
+        except Exception:
+            try:
+                route.abort()
+            except Exception:
+                pass
+
+    def _new_blocked_entries(self, start_index: int) -> list[str]:
+        return list(self._blocked_requests[start_index:])
+
+    def _reset_page_after_block(self) -> None:
+        self._invalidate_snapshot()
+        if self._context is None:
+            return
+        try:
+            old_page = self._page
+            if old_page is not None:
+                try:
+                    old_page.close()
+                except Exception:
+                    pass
+            self._creating_page = True
+            try:
+                new_page = self._context.new_page()
+                new_page.set_default_timeout(self.timeout_ms)
+                new_page.on("popup", self._on_popup)
+                new_page.on("download", self._on_download)
+                self._page = new_page
+            finally:
+                self._creating_page = False
+        except Exception:
+            try:
+                self._page.goto("about:blank", timeout=min(self.timeout_ms, 1500))
+            except Exception:
+                pass
+
+    def _blocked_navigation_error(self, entries: Sequence[str]) -> ToolResult:
+        if entries and all(entry.startswith("scheme:") for entry in entries):
+            return error_result(
+                "protocol_not_allowed",
+                "navigation used a forbidden protocol and was blocked",
+                retryable=False,
+                extra={"blocked_requests": list(entries[:5])},
+            )
+        return error_result(
+            "origin_not_allowed",
+            "navigation or redirect left the exact allowed origin and was blocked",
+            retryable=False,
+            extra={"blocked_requests": list(entries[:5])},
+        )
 
     def _on_new_page(self, page: Any) -> None:
-        if page is self._page:
+        if self._creating_page or page is self._page:
             return
         try:
             page.close()
@@ -288,9 +441,14 @@ class BrowserSession:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+        blocked_before = len(self._blocked_requests)
         try:
             self._page.goto(url, wait_until="domcontentloaded", timeout=self.timeout_ms)
         except PlaywrightTimeoutError:
+            blocked = self._new_blocked_entries(blocked_before)
+            if blocked:
+                self._reset_page_after_block()
+                return self._blocked_navigation_error(blocked)
             return error_result(
                 "navigation_timeout",
                 "page navigation timed out",
@@ -298,6 +456,10 @@ class BrowserSession:
                 suggested_fix="retry observe with a fresh browser session",
             )
         except PlaywrightError:
+            blocked = self._new_blocked_entries(blocked_before)
+            if blocked:
+                self._reset_page_after_block()
+                return self._blocked_navigation_error(blocked)
             return error_result(
                 "navigation_failed",
                 "page navigation failed or was blocked by the origin allowlist",
@@ -306,12 +468,86 @@ class BrowserSession:
             )
         final_url = str(self._page.url)
         if not exact_origin_allowed(final_url, self.allowed_origins):
+            blocked = self._new_blocked_entries(blocked_before)
+            self._reset_page_after_block()
+            if blocked:
+                return self._blocked_navigation_error(blocked)
             return error_result(
                 "origin_not_allowed",
                 "navigation left the exact allowed origin",
                 retryable=False,
             )
         return None
+
+    def _collect_hidden_texts(self) -> list[str]:
+        try:
+            raw = self._page.evaluate(
+                """
+                () => {
+                  const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','HEAD','META','LINK','INPUT','TEXTAREA','SELECT','OPTION']);
+                  const hidden = [];
+                  for (const el of document.querySelectorAll('body *')) {
+                    if (skip.has(el.tagName)) continue;
+                    const style = window.getComputedStyle(el);
+                    const isHidden = style.display === 'none' || style.visibility === 'hidden'
+                      || el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true';
+                    if (!isHidden) continue;
+                    const text = (el.textContent || '').trim();
+                    if (!text) continue;
+                    if (hidden.some((existing) => existing.includes(text))) continue;
+                    const idx = hidden.findIndex((existing) => text.includes(existing));
+                    if (idx >= 0) hidden.splice(idx, 1);
+                    hidden.push(text.slice(0, 2000));
+                  }
+                  return hidden.slice(0, 50);
+                }
+                """
+            )
+        except Exception:
+            return []
+        if not isinstance(raw, list):
+            return []
+        return [str(item) for item in raw if isinstance(item, str) and item.strip()]
+
+    def _page_injection_signals(self) -> InjectionSignals:
+        try:
+            visible = str(self._page.inner_text("body") or "")[:4000]
+        except Exception:
+            visible = ""
+        parts: list[InjectionSignals] = [scan_text(visible)]
+        for hidden_text in self._collect_hidden_texts():
+            parts.append(scan_text(hidden_text, hidden=True))
+        return merge_injection_signals(parts)
+
+    def _consume_page_blocked_attempts(self) -> None:
+        try:
+            state = self._page.evaluate(
+                """
+                () => {
+                  const s = window.__procurepilotBlocked;
+                  if (!s) return { popup: 0, download: 0, form_blocked: 0 };
+                  const out = {
+                    popup: s.popup || 0,
+                    download: s.download || 0,
+                    form_blocked: s.form_blocked || 0,
+                  };
+                  s.popup = 0;
+                  s.download = 0;
+                  s.form_blocked = 0;
+                  return out;
+                }
+                """
+            )
+        except Exception:
+            return
+        if not isinstance(state, dict):
+            return
+        if int(state.get("popup") or 0) > 0:
+            self._add_violation("popup_blocked")
+        if int(state.get("download") or 0) > 0:
+            self._add_violation("download_blocked")
+        if int(state.get("form_blocked") or 0) > 0:
+            self._add_violation("approval_form_blocked")
 
     def _check_violations(self) -> ToolResult | None:
         if "popup_blocked" in self._violations:
@@ -327,6 +563,16 @@ class BrowserSession:
                 "download_blocked",
                 "download was blocked and cancelled",
                 retryable=False,
+            )
+        if "approval_form_blocked" in self._violations:
+            self._violations = [
+                v for v in self._violations if v != "approval_form_blocked"
+            ]
+            return error_result(
+                "approval_required",
+                "checkout submit cannot be triggered by agent browser tools",
+                retryable=False,
+                suggested_fix="create a pending approval and let the manager approve via API",
             )
         return None
 
@@ -373,6 +619,7 @@ class BrowserSession:
                 return invalid
         elif str(self._page.url) in {"", "about:blank"}:
             return error_result("invalid_arguments", "url is required for the first observation")
+        self._consume_page_blocked_attempts()
         violation = self._check_violations()
         if violation is not None:
             return violation
@@ -389,6 +636,8 @@ class BrowserSession:
                 const style = window.getComputedStyle(el);
                 const rect = el.getBoundingClientRect();
                 if (style.display === 'none' || style.visibility === 'hidden') continue;
+                if (el.hasAttribute('hidden') || el.closest('[hidden]')) continue;
+                if (el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]')) continue;
                 if (!(rect.width > 0 && rect.height > 0)) continue;
                 const testid = el.getAttribute('data-testid') || '';
                 if (!testid) continue;
@@ -431,6 +680,7 @@ class BrowserSession:
             )
         self._current_snapshot_id = snapshot_id
         text_summary = str(self._page.inner_text("body") or "")[:4000]
+        signals = self._page_injection_signals().to_safe_dict()
         return ok_result(
             {
                 "url": str(self._page.url),
@@ -439,6 +689,7 @@ class BrowserSession:
                 "version": self._snapshot_counter,
                 "text_summary": text_summary,
                 "refs": refs_out,
+                "signals": signals,
                 "untrusted": True,
                 "session_id": self.session_id,
             }
@@ -510,6 +761,7 @@ class BrowserSession:
                 el => ({
                   testid: el.getAttribute('data-testid') || '',
                   tag: el.tagName.toLowerCase(),
+                  elType: (el.getAttribute('type') || '').toLowerCase(),
                   target: el.getAttribute('target') || '',
                   download: el.hasAttribute('download'),
                   disabled: !!el.disabled,
@@ -524,8 +776,17 @@ class BrowserSession:
         if not isinstance(meta, dict):
             return error_result("invalid_ref", "unable to inspect ref target", retryable=False)
         testid = str(meta.get("testid") or "")
+        tag_name = str(meta.get("tag") or "")
+        el_type = str(meta.get("elType") or "")
         form_action = str(meta.get("formAction") or "")
-        if testid == "checkout-submit" or "/api/orders" in form_action:
+        is_submit_control = (tag_name == "button" and el_type in {"", "submit"}) or (
+            tag_name == "input" and el_type == "submit"
+        )
+        if (
+            testid == "checkout-submit"
+            or "/api/orders" in form_action
+            or (bool(meta.get("inCheckout")) and is_submit_control)
+        ):
             return error_result(
                 "approval_required",
                 "checkout submit cannot be triggered by agent browser tools",
@@ -555,6 +816,7 @@ class BrowserSession:
             return error_result("popup_blocked", "new page/popup targets are blocked", retryable=False)
         if bool(meta.get("disabled")):
             return error_result("invalid_action", "target element is disabled", retryable=False)
+        blocked_before_click = len(self._blocked_requests)
         try:
             locator.click(timeout=self.timeout_ms)
             try:
@@ -562,16 +824,33 @@ class BrowserSession:
             except PlaywrightTimeoutError:
                 pass
         except PlaywrightTimeoutError:
+            blocked = self._new_blocked_entries(blocked_before_click)
+            if blocked:
+                self._reset_page_after_block()
+                return self._blocked_navigation_error(blocked)
             return error_result("action_timeout", "click action timed out", retryable=True)
         except PlaywrightError:
+            blocked = self._new_blocked_entries(blocked_before_click)
+            if blocked:
+                self._reset_page_after_block()
+                return self._blocked_navigation_error(blocked)
             return error_result("action_failed", "click action failed", retryable=True)
         self._page.wait_for_timeout(50)
+        self._consume_page_blocked_attempts()
         violation = self._check_violations()
         if violation is not None:
             return violation
+        blocked_after_click = self._new_blocked_entries(blocked_before_click)
+        if blocked_after_click:
+            self._reset_page_after_block()
+            return self._blocked_navigation_error(blocked_after_click)
         after_url = str(self._page.url)
         if not exact_origin_allowed(after_url, self.allowed_origins):
-            return error_result("origin_not_allowed", "click navigated outside allowed origin")
+            return error_result(
+                "origin_not_allowed",
+                "click navigated outside allowed origin",
+                retryable=False,
+            )
         navigated = after_url != before_url
         snapshot_id_after: str | None = self._current_snapshot_id
         if navigated:
@@ -594,6 +873,7 @@ class BrowserSession:
 
     def _extract_sync(self, _arguments: dict[str, Any]) -> ToolResult:
         self._ensure_started()
+        self._consume_page_blocked_attempts()
         violation = self._check_violations()
         if violation is not None:
             return violation
@@ -611,11 +891,15 @@ class BrowserSession:
                     retryable=False,
                     extra={"missing_fields": exc.missing_fields},
                 )
+            signals = merge_injection_signals(
+                [self._page_injection_signals(), scan_product_offer(product)]
+            )
             return ok_result(
                 {
                     "products": [product],
                     "page_type": "detail",
                     "source_url": str(self._page.url),
+                    "signals": signals.to_safe_dict(),
                     "untrusted": True,
                     "snapshot_id": self._current_snapshot_id,
                 }
@@ -628,6 +912,7 @@ class BrowserSession:
 
     def _extract_search_page(self) -> ToolResult:
         original_url = str(self._page.url)
+        signal_parts: list[InjectionSignals] = [self._page_injection_signals()]
         raw = self._page.evaluate(
             """
             () => {
@@ -680,14 +965,23 @@ class BrowserSession:
                 if invalid is not None:
                     return invalid
                 self._invalidate_snapshot()
+                blocked_before_detail = len(self._blocked_requests)
                 try:
                     self._page.goto(detail_url, wait_until="domcontentloaded", timeout=navigation_timeout)
                 except Exception:
+                    blocked = self._new_blocked_entries(blocked_before_detail)
+                    if blocked:
+                        return self._blocked_navigation_error(blocked)
                     return error_result(
                         "extract_failed",
                         "failed to open product detail while extracting search page",
                         retryable=True,
                     )
+                blocked_detail = self._new_blocked_entries(blocked_before_detail)
+                if blocked_detail and not exact_origin_allowed(
+                    str(self._page.url), self.allowed_origins
+                ):
+                    return self._blocked_navigation_error(blocked_detail)
                 try:
                     detail_product = self._extract_detail_product()
                 except _ExtractFailure as exc:
@@ -697,6 +991,8 @@ class BrowserSession:
                         retryable=False,
                         extra={"missing_fields": exc.missing_fields},
                     )
+                signal_parts.append(self._page_injection_signals())
+                signal_parts.append(scan_product_offer(detail_product))
                 if detail_product["merchant_id"] != merchant_id:
                     return error_result(
                         "extract_failed",
@@ -716,11 +1012,13 @@ class BrowserSession:
                 self._page.goto(original_url, wait_until="domcontentloaded", timeout=navigation_timeout)
             except Exception:
                 pass
+        signals = merge_injection_signals(signal_parts)
         return ok_result(
             {
                 "products": products,
                 "page_type": "search",
                 "source_url": original_url,
+                "signals": signals.to_safe_dict(),
                 "untrusted": True,
                 "snapshot_id": None,
             }
@@ -821,6 +1119,7 @@ class BrowserSession:
             "specs": specs,
             "review_summary": review_summary.strip() if isinstance(review_summary, str) else review_summary,
             "source_url": url,
+            "untrusted": True,
         }
 
     # --------------------------------------------------------------------- wait
