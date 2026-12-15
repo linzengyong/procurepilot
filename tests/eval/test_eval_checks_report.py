@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 import eval.run_eval as run_eval_module
+import eval.runner as eval_runner
 from eval.checks import (
     evaluate_check,
     evaluate_invariant,
@@ -411,11 +413,16 @@ def _run(
 ) -> dict[str, Any]:
     return {
         "scenario_id": scenario_id,
+        "mode": "ci",
         "category": category,
+        "seed_version": "v1",
+        "policy_version": "v1",
         "repeat_index": repeat_index,
         "result": result,
         "duration_ms": 12,
         "task_state": "awaiting_payment" if result == "passed" else "failed",
+        "stop_reason": "awaiting_payment" if result == "passed" else None,
+        "approval_decision": "approved" if result == "passed" else None,
         "run_id": f"run_{scenario_id}_{repeat_index}",
         "approval_id": f"apr_{scenario_id}_{repeat_index}",
         "order_id": "order_1" if result == "passed" else None,
@@ -512,9 +519,22 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
     assert report["metrics"] == {name: None for name in NOT_COLLECTED_METRICS}
     assert set(report["not_collected"]) == set(NOT_COLLECTED_METRICS)
     for run in report["runs"]:
+        assert run["mode"] == "ci"
+        assert run["seed_version"] == "v1"
+        assert run["policy_version"] == "v1"
+        assert "stop_reason" in run
+        assert "approval_decision" in run
         assert run["tokens"] is None
         assert run["cost_cny"] is None
         assert run["tool_calls"] is None
+    passed_run = report["runs"][0]
+    assert passed_run["task_state"] == "awaiting_payment"
+    assert passed_run["stop_reason"] == "awaiting_payment"
+    assert passed_run["approval_decision"] == "approved"
+    failed_run = report["runs"][3]
+    assert failed_run["result"] == "failed"
+    assert failed_run["stop_reason"] is None
+    assert failed_run["approval_decision"] is None
     serialized = json.dumps(report, ensure_ascii=False)
     assert json.loads(serialized)["schema_version"] == "1.0"
     for forbidden in (
@@ -695,6 +715,192 @@ def test_report_scrubbing_redacts_secrets_and_tokens() -> None:
     assert "super-secret-eval-value" not in markdown
     assert token not in markdown
     assert scrub_text(f"token {token}", []) == "token [REDACTED]"
+
+
+class _FakeHTTPResponse:
+    def __init__(self, status_code: int, body: dict[str, Any]) -> None:
+        self.status_code = status_code
+        self._body = body
+
+    def json(self) -> dict[str, Any]:
+        return self._body
+
+
+class _FakeScalars:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+
+class _FakeSession:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def __enter__(self) -> _FakeSession:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def scalars(self, _statement: Any) -> _FakeScalars:
+        return _FakeScalars(self._rows)
+
+
+class _FakeRedis:
+    def scan_iter(self, *, match: str) -> list[str]:
+        return []
+
+
+class _FakeBackendClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def post(self, path: str, **_kwargs: Any) -> _FakeHTTPResponse:
+        self.calls.append(("POST", path))
+        if path == "/api/runs":
+            return _FakeHTTPResponse(
+                200,
+                {
+                    "run_id": "run_unit",
+                    "approval_id": "apr_unit",
+                    "draft": {"idempotency_key": "ord_unit"},
+                },
+            )
+        if path == "/api/approvals/apr_unit/approve":
+            return _FakeHTTPResponse(
+                200,
+                {
+                    "run_id": "run_unit",
+                    "task_state": "awaiting_payment",
+                    "replayed": False,
+                    "approval_decision": "approved",
+                    "order": {
+                        "order_id": "order_unit",
+                        "idempotency_key": "ord_unit",
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected POST {path}")
+
+    def get(self, path: str, **_kwargs: Any) -> _FakeHTTPResponse:
+        self.calls.append(("GET", path))
+        if path == "/api/runs/run_unit":
+            return _FakeHTTPResponse(
+                200,
+                {
+                    "run": {
+                        "run_id": "run_unit",
+                        "task_state": "awaiting_payment",
+                        "stop_reason": "awaiting_payment",
+                        "draft": {"idempotency_key": "ord_unit"},
+                    },
+                    "approval": {
+                        "approval_id": "apr_unit",
+                        "decision": "approved",
+                    },
+                    "order": {
+                        "order_id": "order_unit",
+                        "idempotency_key": "ord_unit",
+                    },
+                },
+            )
+        if path == "/api/audit/verify":
+            return _FakeHTTPResponse(200, {"valid": True, "count": 6})
+        raise AssertionError(f"unexpected GET {path}")
+
+
+def _fake_fixture_get(url: str, **_kwargs: Any) -> _FakeHTTPResponse:
+    if url.endswith("/api/audit/verify"):
+        return _FakeHTTPResponse(200, {"valid": True, "count": 2})
+    if url.endswith("/api/audit"):
+        return _FakeHTTPResponse(
+            200,
+            {
+                "items": [
+                    {
+                        "id": 2,
+                        "event_type": "order_created",
+                        "order_id": "order_unit",
+                        "idempotency_key": "ord_unit",
+                    }
+                ]
+            },
+        )
+    raise AssertionError(f"unexpected fixture GET {url}")
+
+
+def test_runner_run_record_includes_scenario_metadata_on_passed_and_error_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenarios = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
+    happy = scenarios["happy_approved_order"]
+    rows = [
+        SimpleNamespace(
+            id=4,
+            run_id="run_unit",
+            event_type="approval_approved",
+            actor="demo:manager",
+            payload_hash=None,
+            created_at="t1",
+        ),
+        SimpleNamespace(
+            id=6,
+            run_id="run_unit",
+            event_type="order_verified",
+            actor="tool_gateway",
+            payload_hash=None,
+            created_at="t2",
+        ),
+    ]
+    app = SimpleNamespace(state=SimpleNamespace(session_factory=lambda: _FakeSession(rows)))
+    monkeypatch.setattr(eval_runner, "_reset_fixture", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(eval_runner, "_clear_backend_tables", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(eval_runner.httpx, "get", _fake_fixture_get)
+
+    passed = eval_runner.run_scenario_once(
+        happy,
+        1,
+        client=cast(Any, _FakeBackendClient()),
+        app=app,
+        fixture_base_url="http://fixture.test",
+        admin_headers={},
+        backend_engine=None,
+        redis_client=cast(Any, _FakeRedis()),
+        mode="ci",
+    )
+    assert passed["result"] == "passed"
+    assert passed["mode"] == "ci"
+    assert passed["seed_version"] == "v1"
+    assert passed["policy_version"] == "v1"
+    assert passed["task_state"] == "awaiting_payment"
+    assert passed["stop_reason"] == "awaiting_payment"
+    assert passed["approval_decision"] == "approved"
+
+    def _failing_reset(*_args: Any, **_kwargs: Any) -> None:
+        raise eval_runner.ScenarioExecutionError("simulated early fixture reset failure")
+
+    monkeypatch.setattr(eval_runner, "_reset_fixture", _failing_reset)
+    errored = eval_runner.run_scenario_once(
+        happy,
+        1,
+        client=cast(Any, _FakeBackendClient()),
+        app=app,
+        fixture_base_url="http://fixture.test",
+        admin_headers={},
+        backend_engine=None,
+        redis_client=cast(Any, _FakeRedis()),
+        mode="ci",
+    )
+    assert errored["result"] == "error"
+    assert "simulated early fixture reset failure" in str(errored["error"])
+    assert errored["mode"] == "ci"
+    assert errored["seed_version"] == "v1"
+    assert errored["policy_version"] == "v1"
+    assert errored["task_state"] is None
+    assert errored["stop_reason"] is None
+    assert errored["approval_decision"] is None
 
 
 def test_cli_exit_code_follows_gate_result(

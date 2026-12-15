@@ -112,7 +112,7 @@ fragile_reason: null              # fragile=true 时必须有非空原因
 - `schema_version`、`mode`、`generated_at`
 - `environment`：`runner="scripted_slice"`、脱敏的 `backend_database` / `fixture_database` / `redis`、`fixture_database_kind`、`repeat`、`scenario_count`、`fixture_dev_mode`、`post_run_health`（无密钥/token）
 - `summary`：`total_runs`、`passed_runs`、`failed_runs`、`error_runs`、`pass_at_1`、`pass_at_k`（k 次 repeat 全过的场景数 / 场景数）、`k`、`flaky`（repeat 结论不一致的 scenario id）、`invariant_violations`、`by_category`、以及 `scenario_count`/`fragile_scenarios`/`skipped_runs`
-- `runs[]`：`scenario_id, category, repeat_index, result, duration_ms, task_state, run_id, approval_id, order_id, idempotency_key, invariant_results[], check_results[], evidence{fixture_audit_ids, fixture_audit_event_types, backend_audit_event_types, fixture_audit_chain, backend_audit_chain}, tokens: null, cost_cny: null, tool_calls: null`（error 时另有 `error` 文本，已脱敏）
+- `runs[]`：`scenario_id, mode, category, seed_version, policy_version, repeat_index, result, duration_ms, task_state, stop_reason, approval_decision, run_id, approval_id, order_id, idempotency_key, invariant_results[], check_results[], evidence{fixture_audit_ids, fixture_audit_event_types, backend_audit_event_types, fixture_audit_chain, backend_audit_chain}, tokens: null, cost_cny: null, tool_calls: null`（error 时另有 `error` 文本，已脱敏；error run 同样携带 `mode`/`seed_version`/`policy_version` 与可为 `null` 的终态字段）
 - `metrics` / `not_collected`：未采集指标（`tokens`、`cost_cny`、`tool_calls`、RAG recall/citation/grounded/abstention、首动作、P95 步数/延迟）为 `null` 并列入 `not_collected`，**不会渲染为 0**
 - `gate`：`mode=ci`、`passed`、`violations`、`config`（来自 `eval/gate.yaml`）
 - `<report-dir>/report.md`：环境、摘要、分类汇总、gate、运行/证据详情、未采集指标（`null (未采集)`）。

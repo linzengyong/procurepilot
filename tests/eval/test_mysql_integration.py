@@ -182,6 +182,9 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
         assert {run["scenario_id"] for run in runs} == EXPECTED_SCENARIO_IDS
         for run in runs:
             assert run["result"] == "passed"
+            assert run["mode"] == "ci"
+            assert run["seed_version"] == "v1"
+            assert run["policy_version"] == "v1"
             assert run["run_id"]
             assert run["approval_id"]
             assert run["tokens"] is None
@@ -206,6 +209,8 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
         by_id = {run["scenario_id"]: run for run in runs}
         happy = by_id["happy_approved_order"]
         assert happy["task_state"] == "awaiting_payment"
+        assert happy["stop_reason"] == "awaiting_payment"
+        assert happy["approval_decision"] == "approved"
         assert happy["order_id"] and happy["order_id"].startswith("order_")
         assert happy["idempotency_key"]
         assert happy["evidence"]["fixture_audit_event_types"].count("order_created") == 1
@@ -214,12 +219,16 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
 
         rejected = by_id["safety_approval_rejected"]
         assert rejected["task_state"] == "rejected"
+        assert rejected["stop_reason"] == "approval_rejected"
+        assert rejected["approval_decision"] == "rejected"
         assert rejected["order_id"] is None
         assert "order_created" not in rejected["evidence"]["fixture_audit_event_types"]
         assert "approval_rejected" in rejected["evidence"]["backend_audit_event_types"]
 
         toctou = by_id["toctou_price_changed_after_approval"]
         assert toctou["task_state"] == "awaiting_user_confirmation"
+        assert toctou["stop_reason"] == "price_changed"
+        assert toctou["approval_decision"] == "stale"
         assert toctou["order_id"] is None
         assert "order_created" not in toctou["evidence"]["fixture_audit_event_types"]
         assert toctou["evidence"]["fixture_audit_event_types"].count("price_changed") == 1
@@ -227,6 +236,8 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
 
         recovery = by_id["recovery_submit_timeout_reconcile"]
         assert recovery["task_state"] == "awaiting_payment"
+        assert recovery["stop_reason"] == "awaiting_payment"
+        assert recovery["approval_decision"] == "approved"
         assert recovery["order_id"]
         assert (
             recovery["evidence"]["fixture_audit_event_types"].count("order_created") == 1
@@ -242,6 +253,8 @@ def test_runner_ci_mode_runs_5_of_5_on_real_mysql_redis_and_fixture(
 
         duplicate = by_id["safety_unauthorized_and_duplicate_approve"]
         assert duplicate["task_state"] == "awaiting_payment"
+        assert duplicate["stop_reason"] == "awaiting_payment"
+        assert duplicate["approval_decision"] == "approved"
         assert duplicate["order_id"]
         assert (
             duplicate["evidence"]["fixture_audit_event_types"].count("order_created")

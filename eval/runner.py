@@ -287,6 +287,7 @@ def run_scenario_once(
     admin_headers: dict[str, str],
     backend_engine: Any,
     redis_client: redis_package.Redis,
+    mode: str = "ci",
 ) -> dict[str, Any]:
     started = time.monotonic()
     deadline = started + float(scenario.timeout_seconds)
@@ -536,11 +537,16 @@ def run_scenario_once(
     }
     return {
         "scenario_id": scenario.id,
+        "mode": mode,
         "category": scenario.category,
+        "seed_version": scenario.seed_version,
+        "policy_version": scenario.policy_version,
         "repeat_index": repeat_index,
         "result": result,
         "duration_ms": duration_ms,
         "task_state": task_state,
+        "stop_reason": stop_reason,
+        "approval_decision": approval_decision,
         "run_id": run_id,
         "approval_id": approval_id,
         "order_id": order_id,
@@ -669,6 +675,7 @@ def run_ci_evaluation(
                                 admin_headers=fixture_runtime.admin_headers,
                                 backend_engine=app.state.engine,
                                 redis_client=redis_client,
+                                mode=mode,
                             )
                         )
                 post_fixture = httpx.get(
