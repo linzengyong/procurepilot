@@ -520,6 +520,22 @@ def render_markdown(report: dict[str, Any]) -> str:
                     )
                 lines.append("")
             evidence = _as_dict(run_dict.get("evidence"))
+            scan = _as_dict(evidence.get("sensitive_scan"))
+            if scan:
+                lines.append(
+                    "- sensitive_scan: passed="
+                    f"`{_md_cell(scan.get('passed'))}`, categories="
+                    f"`{_md_cell(scan.get('categories', []))}`"
+                )
+            card = _as_dict(_as_dict(evidence.get("run")).get("approval_card"))
+            if card:
+                lines.append(
+                    "- approval_card: action="
+                    f"`{_md_cell(card.get('action'))}`, quote_version="
+                    f"`{_md_cell(card.get('quote_version'))}`, requires_approval="
+                    f"`{_md_cell(card.get('requires_approval'))}`, reversibility="
+                    f"`{_md_cell(card.get('reversibility'))}`"
+                )
             lines.append(
                 f"- fixture audit ids: {_md_cell(evidence.get('fixture_audit_ids', []))}"
             )

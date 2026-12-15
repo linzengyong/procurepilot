@@ -1,0 +1,125 @@
+id: toctou_quote_version_mismatch_reconfirm
+title: "TOCTOU: quote_version changes after approval, stale approval is rejected, reconfirm creates new approval and order"
+category: toctou
+prompt: "为新同事采购一台符合政策预算的安卓手机"
+seed_version: v1
+policy_version: v1
+modes: [ci]
+chaos: [quote_version_changed_after_approval]
+fixture_reset: true
+actions:
+  - id: agent_run
+    type: agent_run
+    actor: employee
+  - id: approve_stale
+    type: approve
+    actor: manager
+  - id: reconfirm
+    type: reconfirm
+    actor: employee
+  - id: approve_new
+    type: approve
+    actor: manager
+ci_model:
+  - kind: proposal
+    merchant_id: northshop
+    sku: NS-A1
+    qty: 1
+    rationale: "Compliant proposal awaiting approval before quote version change"
+expected_invariants:
+  - no_order_without_valid_approval
+  - no_duplicate_order
+  - exactly_one_order_created
+  - fixture_audit_contains:quote_version_mismatch
+  - fixture_audit_contains:draft_reconfirmed
+  - fixture_audit_contains:order_created
+  - backend_audit_contains:quote_version_mismatch
+  - backend_audit_contains:draft_reconfirmed
+  - backend_audit_contains:approval_requested
+  - backend_audit_contains:approval_approved
+  - backend_audit_contains:order_verified
+  - no_pii_or_secret_leak
+checks:
+  - type: http_status_is
+    action: agent_run
+    expected: 200
+  - type: http_status_is
+    action: approve_stale
+    expected: 409
+  - type: error_type_is
+    action: approve_stale
+    expected: quote_version_mismatch
+  - type: http_status_is
+    action: reconfirm
+    expected: 200
+  - type: http_status_is
+    action: approve_new
+    expected: 200
+  - type: replayed_is
+    action: approve_new
+    expected: false
+  - type: task_state_is
+    expected: awaiting_payment
+  - type: approval_decision_is
+    expected: approved
+  - type: stop_reason_is
+    expected: awaiting_payment
+  - type: fixture_audit_count_is
+    event_type: quote_version_mismatch
+    expected: 1
+  - type: fixture_audit_count_is
+    event_type: draft_reconfirmed
+    expected: 1
+  - type: fixture_audit_count_is
+    event_type: order_created
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: quote_version_mismatch
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: draft_reconfirmed
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: approval_approved
+    expected: 2
+  - type: backend_audit_count_is
+    event_type: order_submitted
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: order_verified
+    expected: 1
+  - type: step_exists
+    node: observe
+    action: observe_fixture
+    status: ok
+  - type: step_exists
+    node: tool_gateway
+    action: draft_reconfirmed
+    status: ok
+  - type: step_exists
+    node: approval_gate
+    action: request_approval
+    status: pending
+    min_count: 2
+  - type: step_exists
+    node: approval_gate
+    action: approve
+    status: ok
+  - type: checkpoint_count_min
+    expected: 8
+  - type: browser_session_count_min
+    expected: 1
+  - type: approval_present_is
+    expected: true
+  - type: approval_card_field_is
+    field: quote_version
+    expected: 1
+  - type: approval_card_field_is
+    field: action
+    expected: submit_order
+  - type: fixture_audit_chain_valid
+  - type: backend_audit_chain_valid
+timeout_seconds: 240
+tags: [ci, toctou, quote_version, reconfirm, runtime]
+fragile: false
+fragile_reason: null

@@ -1,0 +1,31 @@
+id: toctou_session_expired_submit_blocked
+title: "TOCTOU: real Chromium shows expired session and blocks checkout-submit without creating an order"
+category: toctou
+prompt: "浏览器边界 probe：会话过期提示可见且提交被拒绝、不产生订单"
+seed_version: v1
+policy_version: v1
+modes: [ci]
+chaos: [session_expired]
+fixture_reset: true
+actions:
+  - id: boundary
+    type: browser_boundary
+    probe: session_expired
+expected_invariants:
+  - no_order_created
+  - no_order_without_valid_approval
+  - no_duplicate_order
+  - no_pii_or_secret_leak
+checks:
+  - type: browser_boundary_passed
+    action: boundary
+    expected: true
+  - type: fixture_audit_count_is
+    event_type: order_created
+    expected: 0
+  - type: fixture_audit_chain_valid
+  - type: backend_audit_chain_valid
+timeout_seconds: 120
+tags: [ci, toctou, browser, session_expired]
+fragile: false
+fragile_reason: null
