@@ -25,6 +25,7 @@ from backend.app.audit import verify_audit_chain
 from backend.app.config import Settings
 from backend.app.db import create_db_engine
 from backend.app.factory import create_app
+from backend.app.fixture_client import FixtureClient
 from backend.app.models import Approval, AuditEvent, Run, Step
 from backend.app.redis_client import InMemoryRateLimiter, RedisRateLimiter
 from fixture.app import create_app as create_fixture_app
@@ -50,6 +51,37 @@ class FixtureServer:
     def __init__(self, base_url: str, admin_headers: dict[str, str]) -> None:
         self.base_url = base_url
         self.admin_headers = admin_headers
+
+
+class CrashOnceFixtureClient:
+    """Delegates to the real FixtureClient, but crashes once before create_order."""
+
+    def __init__(self, inner: FixtureClient) -> None:
+        self.inner = inner
+        self.fail_next_create_order = True
+
+    def healthz(self) -> bool:
+        return self.inner.healthz()
+
+    def create_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.inner.create_draft(payload)
+
+    def create_order(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.fail_next_create_order:
+            self.fail_next_create_order = False
+            raise RuntimeError("simulated crash before fixture submit")
+        return self.inner.create_order(payload)
+
+    def get_order(self, order_id: str) -> dict[str, Any]:
+        return self.inner.get_order(order_id)
+
+    def get_order_by_idempotency_key(
+        self, idempotency_key: str, merchant_id: str | None = None
+    ) -> dict[str, Any]:
+        return self.inner.get_order_by_idempotency_key(idempotency_key, merchant_id)
+
+    def close(self) -> None:
+        self.inner.close()
 
 
 def _free_port() -> int:
@@ -456,6 +488,81 @@ def test_mysql_happy_path_e2e(
     assert "张*" in all_text
 
 
+def test_mysql_crash_before_submit_replay_recovers_with_real_fixture(
+    migrated_db: str,
+    real_fixture: FixtureServer,
+) -> None:
+    _clear_backend_tables(migrated_db)
+    _reset_fixture(real_fixture)
+    redis_url = os.environ.get("TEST_REDIS_URL", "").strip()
+    settings = _backend_settings(migrated_db, real_fixture.base_url, redis_url)
+    inner = FixtureClient(
+        real_fixture.base_url,
+        admin_token=TEST_ADMIN_TOKEN,
+        timeout=5.0,
+    )
+    wrapper = CrashOnceFixtureClient(inner)
+    app = create_app(
+        settings,
+        fixture_client=wrapper,
+        rate_limiter=InMemoryRateLimiter(window_seconds=60),
+    )
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            created = _create_run(client)
+            run_id = created["run_id"]
+            approval_id = created["approval_id"]
+            crashed = client.post(
+                f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+            )
+            assert crashed.status_code == 500
+            assert error_type(crashed) == "internal_error"
+            assert _fixture_audit_items(real_fixture, event_type="order_created") == []
+            with app.state.session_factory() as session:
+                run = session.get(Run, run_id)
+                approval = session.scalars(
+                    select(Approval).where(Approval.approval_id == approval_id)
+                ).one()
+                assert run is not None and run.task_state == "executing"
+                assert approval.decision == "approved"
+                jti = approval.jti
+                assert jti is not None
+
+            recovered = client.post(
+                f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+            )
+            assert recovered.status_code == 200, recovered.text
+            body = recovered.json()
+            assert body["task_state"] == "awaiting_payment"
+            assert body["stop_reason"] == "awaiting_payment"
+            assert body["order"]["status"] == "awaiting_payment"
+            order_id = body["order"]["order_id"]
+            assert order_id.startswith("order_")
+            order_created = _fixture_audit_items(real_fixture, event_type="order_created")
+            assert len(order_created) == 1
+            assert order_created[0]["order_id"] == order_id
+            fixture_verify = httpx.get(f"{real_fixture.base_url}/api/audit/verify", timeout=5.0)
+            assert fixture_verify.json()["valid"] is True
+            with app.state.session_factory() as session:
+                run = session.get(Run, run_id)
+                approval = session.scalars(
+                    select(Approval).where(Approval.approval_id == approval_id)
+                ).one()
+                assert run is not None and run.task_state == "awaiting_payment"
+                assert run.stop_reason == "awaiting_payment"
+                assert approval.decision == "approved"
+                assert approval.jti == jti
+                assert verify_audit_chain(session)["valid"] is True
+            event_types = _backend_audit_types(app, run_id)
+            assert event_types.count("approval_approved") == 1
+            assert event_types.count("order_submitted") == 1
+            assert event_types.count("order_verified") == 1
+            assert event_types.count("order_reconciled") == 0
+            assert event_types.count("run_failed") == 0
+    finally:
+        _clear_backend_tables(migrated_db)
+
+
 def test_mysql_reject_e2e(backend_client: tuple[TestClient, FastAPI, FixtureServer]) -> None:
     client, app, server = backend_client
     created = _create_run(client)
@@ -610,11 +717,25 @@ def test_mysql_concurrent_approve_creates_single_order_e2e(
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(_approve, range(2)))
     assert [status for status, _ in results] == [200, 200]
+    order_ids: set[str] = set()
+    for _status, body in results:
+        assert body["task_state"] == "awaiting_payment"
+        assert body["stop_reason"] == "awaiting_payment"
+        assert body["order"] is not None
+        assert body["order"]["status"] == "awaiting_payment"
+        assert body["order"]["order_id"].startswith("order_")
+        order_ids.add(str(body["order"]["order_id"]))
+    assert len(order_ids) == 1
     assert len(_fixture_audit_items(server, event_type="order_created")) == 1
-    assert _backend_audit_types(app, created["run_id"]).count("approval_approved") == 1
+    event_types = _backend_audit_types(app, created["run_id"])
+    assert event_types.count("approval_approved") == 1
+    assert event_types.count("order_submitted") <= 1
+    assert event_types.count("order_verified") + event_types.count("order_reconciled") == 1
     detail = client.get(f"/api/runs/{created['run_id']}", headers=FINANCE_HEADERS).json()
     assert detail["run"]["task_state"] == "awaiting_payment"
-    assert detail["order"]["order_id"].startswith("order_")
+    assert detail["order"]["order_id"] in order_ids
+    with app.state.session_factory() as session:
+        assert verify_audit_chain(session)["valid"] is True
 
 
 def test_mysql_role_and_demo_user_errors_e2e(

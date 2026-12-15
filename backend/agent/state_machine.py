@@ -37,8 +37,9 @@ class RunStatus(StrEnum):
 
 
 # Mirrors ADR 0003 with one documented security-contract exception:
-# `executing -> awaiting_user_confirmation` (guarded by quote_revalidation_failed)
-# is required by security-contract §3/§8 when post-approval price/quote changes.
+# `executing/reconciling -> awaiting_user_confirmation` (guarded by
+# quote_revalidation_failed) is required by security-contract §3/§8 when
+# post-approval price/quote changes, including same-key retry after reconcile.
 ALLOWED_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.PLANNING: frozenset(
         {
@@ -76,6 +77,7 @@ ALLOWED_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
             TaskState.AWAITING_PAYMENT,
             TaskState.COMPLETED,
             TaskState.FAILED,
+            TaskState.AWAITING_USER_CONFIRMATION,
         }
     ),
     TaskState.AWAITING_PAYMENT: frozenset({TaskState.COMPLETED}),
@@ -202,7 +204,7 @@ def validate_transition(
             code="external_confirmation_required",
         )
     if (
-        source is TaskState.EXECUTING
+        source in {TaskState.EXECUTING, TaskState.RECONCILING}
         and target is TaskState.AWAITING_USER_CONFIRMATION
         and not quote_revalidation_failed
     ):
@@ -210,7 +212,7 @@ def validate_transition(
             from_state=source,
             to_state=target,
             message=(
-                "executing -> awaiting_user_confirmation is only allowed after "
+                f"{source.value} -> awaiting_user_confirmation is only allowed after "
                 "post-approval quote revalidation fails"
             ),
             code="quote_revalidation_required",

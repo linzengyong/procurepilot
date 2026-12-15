@@ -94,6 +94,8 @@ class FakeFixtureClient:
         self.healthy = True
         self.reconcile_unavailable = False
         self.create_draft_error: Exception | None = None
+        self.unexpected_before_create_error: Exception | None = None
+        self.unexpected_after_create_error: Exception | None = None
         self.calls: list[str] = []
         self.drafts: dict[str, dict[str, Any]] = {}
         self.orders: dict[str, dict[str, Any]] = {}
@@ -168,6 +170,10 @@ class FakeFixtureClient:
         self.calls.append("POST /api/orders")
         token = payload.get("approval_token")
         self.last_token = token if isinstance(token, str) else None
+        if self.unexpected_before_create_error is not None:
+            error = self.unexpected_before_create_error
+            self.unexpected_before_create_error = None
+            raise error
         try:
             claims = verify_token(token, self.secret)
         except TokenError as exc:
@@ -256,6 +262,10 @@ class FakeFixtureClient:
         self.orders[order_id] = order
         self.order_ids_by_key[draft["idempotency_key"]] = order_id
         self.used_jtis.add(claims.jti)
+        if self.unexpected_after_create_error is not None:
+            error = self.unexpected_after_create_error
+            self.unexpected_after_create_error = None
+            raise error
         if mode == "timeout_found":
             raise FixtureErrorResponse(
                 504,
@@ -301,6 +311,7 @@ def sqlite_backend(
     *,
     fake: FakeFixtureClient | None = None,
     limiter: Any | None = None,
+    raise_server_exceptions: bool = True,
     **overrides: Any,
 ) -> Iterator[tuple[TestClient, FastAPI, FakeFixtureClient]]:
     settings = make_backend_settings(tmp_path, **overrides)
@@ -314,5 +325,5 @@ def sqlite_backend(
         rate_limiter=rate_limiter,
     )
     Base.metadata.create_all(app.state.engine)
-    with TestClient(app) as client:
+    with TestClient(app, raise_server_exceptions=raise_server_exceptions) as client:
         yield client, app, fake_client

@@ -82,8 +82,8 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 |---|---|---|
 | `GET /healthz` | 无 | `{status,database,redis,fixture}`；仅当三者均为 `ok` 时 HTTP 200 `status=ok`；任一失败返回 HTTP 503 `status=degraded`（DB 失败也标 degraded 并给 `database=error`；不假装 ok）。Redis 仅限流/健康，限流在 Redis 不可用时 fail-open（日志 warning），正确性不依赖 Redis |
 | `POST /api/runs` | employee | 请求 `task`、`merchant_id`、`sku`、`qty`（默认 1）、`shipping`/`invoice`（提供合理合成默认，可显式指定）。脚本化 Agent 调 fixture `POST /api/drafts`，落库 run/steps/approval（pending），审计 `run_created`/`draft_created`/`approval_requested`。返回 `run_id`、`task_state=awaiting_approval`、`run_status=paused`、`stop_reason=awaiting_approval`、`approval_id`、`draft` 摘要、`approval` 摘要。fixture 4xx 透传结构化错误（run `failed` + `run_failed`）；fixture 不可达 `503 fixture_unavailable`（run `failed`） |
-| `POST /api/approvals/{id}/approve` | manager | 检查 `pending` + 未过期 (`now >= expires_at` → `409 approval_expired`，不签发 token，审批默认拒绝：approval `rejected`/reason `approval_expired`、run `rejected`、审计 `approval_rejected`)；通过后生成 `jti`、签发 token（仅内存）、approval `approved`、run `awaiting_approval→executing`，Tool Gateway 调 fixture `POST /api/orders`，结果见下表。重复 approve（已 `approved`）→ HTTP 200 返回当前 run 摘要且 `replayed=true`，不重签 token、不调 fixture；已 `rejected` → `409 approval_already_decided`；已 `stale` → `409 approval_stale` |
-| `POST /api/approvals/{id}/reject` | manager | 可选 `{"reason": "..."}`；pending → approval `rejected`、`approver_id=manager`、run `rejected`、审计 `approval_rejected`，**不签发 token、不调 fixture**；返回 `run_id/task_state/rejected/run_status=failed/stop_reason=approval_rejected/approval_decision/reason/replayed`。重复 reject（已 `rejected`）→ HTTP 200 `replayed=true`，不重复审计；已 `approved` → `409 approval_already_decided` |
+| `POST /api/approvals/{id}/approve` | manager | 检查 `pending` + 未过期 (`now >= expires_at` → `409 approval_expired`，不签发 token，审批默认拒绝：approval `rejected`/reason `approval_expired`、run `rejected`、审计 `approval_rejected`)；通过后生成 `jti`、签发 token（仅内存）、approval `approved`、run `awaiting_approval→executing`，Tool Gateway 调 fixture `POST /api/orders`，结果见下表。`approved` 重放：run `awaiting_payment`/`completed` → 200 `replayed=true` + 当前 order；run `executing`/`unknown`/`reconciling` → 走下方“approved 重放安全恢复”；`failed` → `409 approval_failed`（含 run 摘要，不返回 200）；`rejected` → `409 approval_already_decided`；`stale` → `409 approval_stale` |
+| `POST /api/approvals/{id}/reject` | manager | 可选 `{"reason": "..."}`；pending → approval `rejected`、`approver_id=manager`、run `rejected`、审计 `approval_rejected`，**不签发 token、不调 fixture**；返回 `run_id/task_state/rejected/run_status=failed/stop_reason=approval_rejected/approval_decision/reason/replayed`。重复 reject（已 `rejected`）→ HTTP 200 `replayed=true`，不重复审计；已 `approved` → `409 approval_already_decided`；`stale` → `409 approval_stale`；`failed` → `409 approval_failed` |
 | `GET /api/runs/{run_id}` | 任意 demo 用户 | 返回 `run`（含 `budget`/`draft`/`order` 摘要）、`steps`、`approval` 摘要（含 `jti`，无 token 明文）、`order` 摘要；不存在 `404 run_not_found` |
 | `GET /api/runs` | 任意 demo 用户 | 可选 `limit`（1–200，默认 50），返回 `{"items": [...], "count": N}` |
 | `GET /api/approvals/{id}` | 任意 demo 用户 | 返回 `{"approval": 摘要, "run": 摘要}`；不存在 `404 approval_not_found` |
@@ -95,15 +95,27 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 |---|---|---|
 | `200` 创建订单 | 写 `order_submitted` 审计/step → 调只读 `GET /api/orders/{id}` 验证订单存在、`idempotency_key`/`payload_hash` 匹配、`status=awaiting_payment` → `executing→awaiting_payment`、`stop_reason=awaiting_payment`、记录订单摘要、审计 `order_verified`、step `verify_order` | 200 run 摘要（`task_state=awaiting_payment`, `run_status=paused`, `order`, `replayed=false`） |
 | `409 price_changed` / `409 quote_version_mismatch` | approval → `stale`（`reason=error_type`，保留 `jti` 记录）；`executing→awaiting_user_confirmation`（`quote_revalidation_failed=True`）；不创建订单；审计 `price_changed` / `quote_version_mismatch`；step `submit_order error` + `await_user_reconfirmation` | `409`，`error.error_type=price_changed|quote_version_mismatch`（含 `current_quote_version`/`current_expected_total`、`approval_decision=stale`），顶层 `run`：`awaiting_user_confirmation`/`paused`/`stop_reason=<error_type>` |
-| `403/409` token/幂等类（如 `invalid_approval_token`、`approval_token_expired`、`approval_token_used`、`idempotency_conflict`）及其他 4xx/5xx | 不创建订单；approval 保持 `approved`（人类决定仍记录）；`executing→failed`；审计 `run_failed`；step `submit_order error` | 透传 4xx 状态码（5xx 映射 502），`error_type` 同 fixture，顶层 `run` failed |
-| `504 submit_timeout_after_commit` | **绝不重提**；step `submit_order unknown` + 审计 `order_submit_unknown` → `executing→unknown→reconciling`（step `start_reconcile`）→ 只读 `GET /api/orders?idempotency_key=...`：查到且匹配 → `reconciling→awaiting_payment`，审计 `order_reconciled`，step `reconcile_order ok`，返回 200 run 摘要；`404 order_not_found` → `reconciling→failed`，审计 `run_failed`，step `not_found`，返回 `502 order_not_found_after_timeout`（`manual_intervention_required=true`，不自动重提）；查询时 fixture 不可达 → 保持 `reconciling`，step/审计 `reconcile_failed`，返回 `503 fixture_unavailable`（可重试只读对账，不重提） | 如上 |
-| 传输超时/连接断开 | 与 504 同样按 `unknown→reconciling` 只读对账（提交是否落库未知，按最保守语义）；查到 → `awaiting_payment`；未查到 → failed；对账不可达 → 保持 `reconciling` + `503 fixture_unavailable`。**任何路径只调用一次 `POST /api/orders`** | 如上 |
-| `200` 后验证 `GET /api/orders/{id}` 传输失败 | 不伪造成功：`executing→unknown`（`stop_reason=verification_pending`），step/审计 `order_verify_deferred` | `503 fixture_unavailable`，`task_state=unknown`；不重提 |
-| `200` 后验证 404/字段不匹配 | `executing→failed`，审计 `run_failed` | `502 order_verification_failed`，`task_state=failed` |
+| `403/409` token/幂等类（如 `invalid_approval_token`、`approval_token_expired`、`approval_token_used`、`idempotency_conflict`）及其他 4xx/5xx | 不创建订单；approval → `failed`（`reason=error_type`，保留 `jti`/`approver_id`/`decided_at`）；`executing→failed`；审计 `run_failed`；step `submit_order error` | 透传 4xx 状态码（5xx 映射 502），`error_type` 同 fixture，顶层 `run` failed，`error.approval_decision="failed"` |
+| `504 submit_timeout_after_commit` | **本请求不重提**；step `submit_order unknown` + 审计 `order_submit_unknown` → `executing→unknown→reconciling`（step `start_reconcile`）→ 只读 `GET /api/orders?idempotency_key=...`：查到且匹配 → `reconciling→awaiting_payment`，审计 `order_reconciled`，step `reconcile_order ok`，返回 200 run 摘要；`404 order_not_found` → `reconciling→failed`、approval → `failed`，审计 `run_failed`，step `not_found`，返回 `502 order_not_found_after_timeout`（`manual_intervention_required=true`，不自动重提）；查询时 fixture 不可达 → 保持 `reconciling`，step/审计 `reconcile_failed`，返回 `503 fixture_unavailable`（可再次 approve 做只读恢复，不提交） | 如上 |
+| 传输超时/连接断开 | 与 504 同样按 `unknown→reconciling` 只读对账（提交是否落库未知，按最保守语义）；查到 → `awaiting_payment`；未查到 → failed + approval `failed`；对账不可达 → 保持 `reconciling` + `503 fixture_unavailable`。**任何单次请求路径只调用一次 `POST /api/orders`** | 如上 |
+| `200` 后验证 `GET /api/orders/{id}` 传输失败 | 不伪造成功：`executing→unknown`（`stop_reason=verification_pending`）；若从 `reconciling`/`unknown` 重放提交则保持当前状态；step/审计 `order_verify_deferred`（每 run 一次） | `503 fixture_unavailable`，`task_state` 保持 `unknown`/`reconciling`；可再次 approve 走恢复对账，不重提 |
+| `200` 后验证 404/字段不匹配 | `executing→failed`、approval → `failed`，审计 `run_failed` | `502 order_verification_failed`，`task_state=failed`，`error.approval_decision="failed"` |
 
-幂等/重复：重复 approve/reject 已决定审批返回 200 当前状态（`replayed=true`），不会重复签发 token、不重复下单、不重复写审计；并发 approve 由 MySQL `SELECT ... FOR UPDATE` 锁 approval 行串行化（只有首个会提交并调用 fixture）。
+`approval.decision` 取值：`pending`（待审批）、`approved`（人类已批准且执行结果待定/成功）、`rejected`（拒绝/过期默认拒绝）、`stale`（报价变化，需重新确认）、`failed`（执行失败：fixture 4xx/5xx 提交失败、验证失败/不匹配、对账 404、对账不匹配、重放对账确认无单但审批已过期等）。`failed` 保留 `jti`/`approver_id`/`decided_at` 并把失败原因写入 `reason`；对 `failed` 再次 approve 返回 `409 approval_failed`（含 `decision=failed`、`reason`、顶层 `run` 摘要），不返回 200 `replayed=true`。
 
-其他错误码：`validation_error`(422)、`rate_limited`(429，`retry_after_seconds`)、`http_error`(404/405 等)、`approval_state_corrupt`/`internal_error`(500)、`approval_token_missing`(500)。`demo_user_required`/`unknown_demo_user`(401)、`role_forbidden`(403)、`approval_not_found`/`run_not_found`(404)。
+### approved 重放安全恢复（防崩溃丢失 token）
+
+进程若在 fixture 调用前/期间崩溃或抛未预期异常，`approval.decision=approved`、run `executing`（或 `unknown`/`reconciling`）、token 已丢失；再次 `POST /api/approvals/{id}/approve` 不会直接返回 `replayed=true` 卡死，而是：
+
+1. 先只读对账 `GET /api/orders?idempotency_key=...`（**不直接重复提交**）。
+2. 查到且 `idempotency_key`/`payload_hash`/`status=awaiting_payment` 匹配：按状态机迁移（`executing→awaiting_payment`；`unknown→reconciling→awaiting_payment`；`reconciling→awaiting_payment`），写 `order_reconciled` 审计 + `reconcile_order ok` step，更新 order 摘要，返回 200 `replayed=true` + order（不重复下单）。
+3. 对账 404（确认无单）：若 `now < expires_at` 且存储的 `jti`/`approver_id` 完整，用**同一 `jti`/`run_id`/payload/`exp`** 重新签发 token（claims 确定性一致），调用 fixture `POST /api/orders` 一次（同 `idempotency_key`，fixture 原子幂等兜底），随后按正常结果处理：200→验证→`awaiting_payment`；409 price/quote→`stale`+`awaiting_user_confirmation`；504/transport→`unknown→reconcile`（若已在 `reconciling` 则保持该状态并对账）。若审批已过期 → 不提交，run `failed` + approval `failed`，返回 `409 approval_expired`（`manual_intervention_required=true`）。`jti/approver_id` 缺失等损坏状态 → run/approval `failed` + `409 approval_failed`。
+4. 对账时 fixture 不可达或返回非 404 错误：保持当前状态（`executing`/`unknown`/`reconciling` 不变），记录 `reconcile_failed` 审计/step，返回 `503 fixture_unavailable`，**不提交**。
+5. `approved` 且 run `awaiting_payment`/`completed`：直接 200 `replayed=true` + order。
+
+幂等/并发：重复 reject 已 `rejected` 返回 200 `replayed=true`；没有重复 approve 的重复审计/重复订单——`_handle_submit_success` 对每个 run 只写一次 `order_submitted`，终态迁移在行锁内幂等（已是 `awaiting_payment`/`completed` 时直接返回当前 order）。并发 approve 由 MySQL `SELECT ... FOR UPDATE` 锁 approval 行串行化：首个请求标记 `approved`+`executing` 后调 fixture；落败方若看到 `approved`+`executing/unknown/reconciling` 走上述只读对账/同 key 恢复（fixture 幂等兜底 + 状态机幂等），双方最终返回 200 `awaiting_payment` + 同一 order，不会 500 或卡在 `executing`；fixture 只产生 1 单。
+
+其他错误码：`validation_error`(422)、`rate_limited`(429，`retry_after_seconds`)、`http_error`(404/405 等)、`approval_failed`(409，`decision=failed`)、`approval_stale`(409)、`approval_already_decided`(409)、`approval_state_inconsistent`(409)、`run_state_conflict`(409)、`approval_state_corrupt`/`internal_error`(500)、`approval_token_missing`(500)。`demo_user_required`/`unknown_demo_user`(401)、`role_forbidden`(403)、`approval_not_found`/`run_not_found`(404)。
 
 ## 状态机（`backend/agent/state_machine.py`）
 
@@ -116,14 +128,14 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 | `awaiting_approval` | `paused` | `executing`（仅 `approval_granted=True`） / `rejected` / `cancelled` |
 | `executing` | `running` | `unknown` / `awaiting_payment` / `completed`（仅 `external_confirmed=True`） / `failed` / `awaiting_user_confirmation`（仅 `quote_revalidation_failed=True`，见说明） |
 | `unknown` | `paused` | `reconciling`（**禁止**直接回 `executing`） |
-| `reconciling` | `running` | `awaiting_payment` / `completed`（仅 `external_confirmed=True`） / `failed` |
+| `reconciling` | `running` | `awaiting_payment` / `completed`（仅 `external_confirmed=True`） / `failed` / `awaiting_user_confirmation`（仅 `quote_revalidation_failed=True`，见说明） |
 | `awaiting_payment` | `paused` | `completed`（仅 `external_confirmed=True` 外部确认/验证） |
 | `completed` / `failed` / `cancelled` | `completed` / `failed` / `cancelled` | 终态，无迁移 |
 | `rejected` | `failed` | `planning`（ADR 例外，手工显式发起；脚本化流程不自动替代） / `cancelled` |
 | `paused_budget` | `paused` | `planning` / `awaiting_approval` / `reconciling` |
 
 - 非法迁移抛结构化 `InvalidStateTransition`（`error_type=invalid_state_transition`, `code`, `from_state`, `to_state`, `message`），路由层兜底为 HTTP 500 结构化错误。
-- **与 ADR 0003 表格的偏差说明**：ADR 0003 的 `executing` 允许下一步未列出 `awaiting_user_confirmation`，但 `docs/design/security-contract.md` §3/§8 要求审批后价格/报价变化时“回到 `awaiting_user_confirmation`/待审批”，任务卡 §3.5 也指定 `awaiting_user_confirmation`。因此允许 `executing → awaiting_user_confirmation` 且额外要求 `quote_revalidation_failed=True`（仅 `price_changed`/`quote_version_mismatch` 路径使用）；其余 ADR 硬不变量（`unknown` 不可直接回 `executing`、`rejected` 不可到 `awaiting_payment`/`completed`、`awaiting_approval→executing` 仅审批通过、`awaiting_payment→completed` 仅外部确认、终态不可迁移）全部保留并测试。
+- **与 ADR 0003 表格的偏差说明**：ADR 0003 的 `executing` 允许下一步未列出 `awaiting_user_confirmation`，但 `docs/design/security-contract.md` §3/§8 要求审批后价格/报价变化时“回到 `awaiting_user_confirmation`/待审批”，任务卡 §3.5 也指定 `awaiting_user_confirmation`。因此允许 `executing → awaiting_user_confirmation` 且额外要求 `quote_revalidation_failed=True`（仅 `price_changed`/`quote_version_mismatch` 路径使用）；`approved` 重放在 `reconciling` 状态同 key 重提后若遇涨价/版本变化，同理允许 `reconciling → awaiting_user_confirmation` 且要求 `quote_revalidation_failed=True`。其余 ADR 硬不变量（`unknown` 不可直接回 `executing`、`rejected` 不可到 `awaiting_payment`/`completed`、`awaiting_approval→executing` 仅审批通过、`awaiting_payment→completed` 仅外部确认、终态不可迁移）全部保留并测试。
 - 脚本化 Agent 的所有状态变化都经 `validate_transition`；拒绝/涨价/超时路径不直接写字段绕过。
 
 ## 审批 token（与 fixture 完全兼容）
@@ -147,7 +159,7 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 表（Alembic 初始迁移 `backend/migrations/versions/0001_initial_schema.py`，MySQL 8.4 InnoDB utf8mb4）：
 - `runs`：`run_id` PK、`task`、`task_state`、`run_status`、`stop_reason`、`policy_version`、`seed_version`、`budget_json`、`result_json`、`created_at`、`updated_at`；
 - `steps`：`step_id` PK、`run_id`、`step_no`、`node`、`action`、`status`、`payload_json`、`duration_ms`、`created_at`；`UNIQUE(run_id, step_no)`；
-- `approvals`：`approval_id` PK、`run_id`、`action`、`payload_hash`、`quote_version`、`amount_cents`、`approver_id`、`decision`（`pending`/`approved`/`rejected`/`stale`）、`jti`、`reason`、`expires_at`（unix 秒 `BIGINT`，用于过期判断与 token `exp` 对齐）、`decided_at`、`created_at`；无 token 列；
+- `approvals`：`approval_id` PK、`run_id`、`action`、`payload_hash`、`quote_version`、`amount_cents`、`approver_id`、`decision`（`pending`/`approved`/`rejected`/`stale`/`failed`，列 `String(16)` 无需迁移）、`jti`、`reason`、`expires_at`（unix 秒 `BIGINT`，用于过期判断与 token `exp` 对齐）、`decided_at`、`created_at`；无 token 列；
 - `audit_events`、`audit_lock`（`id=1` 行由迁移插入）。
 - 时间字段统一 ISO-8601 UTC 字符串（`String(40)`）；金额列用 cents 整数，API/token 用两位小数字符串。
 
@@ -168,15 +180,15 @@ uv run pytest -m mysql -q
 uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 ```
 
-- `tests/backend/test_api_unit.py` 用 SQLite + `FakeFixtureClient`（测试侧用 `fixture.security.verify_token` 校验 backend token）+ `InMemoryRateLimiter` 覆盖 happy/reject/price_changed/timeout reconcile/timeout not found/transport unreachable/duplicate approve/expired/roles/rate limit/healthz/无 PII 与 token 落库。
-- `tests/backend/test_mysql_integration.py`（`@pytest.mark.mysql`）用真实 MySQL 8.4（`TEST_DATABASE_URL`，独立测试库）+ 真实 fixture 应用（默认隔离临时 SQLite；可设 `TEST_FIXTURE_DATABASE_URL` 用独立 MySQL schema，避免与 backend 共用 schema）+ 真实 Redis（`TEST_REDIS_URL` 可选；未设置时用 in-memory limiter）。覆盖 Alembic 迁移/表结构、happy/reject/price_changed chaos/submit_timeout_after_commit 对账/重复与并发 approve/角色错误/过期/审计链/PII/token 扫描、真实 Redis 限流与 `/healthz`。fixture 测试仍使用 `TEST_DATABASE_URL` 的 `fixture_*` 表（与 backend 表按顺序运行、互不 drop）；backend e2e 的 fixture 实例运行在隔离 DB/文件，不共享 backend schema。
+- `tests/backend/test_api_unit.py` 用 SQLite + `FakeFixtureClient`（测试侧用 `fixture.security.verify_token` 校验 backend token）+ `InMemoryRateLimiter` 覆盖 happy/reject/price_changed/timeout reconcile/timeout not found/transport unreachable/duplicate approve/expired/roles/rate limit/healthz/无 PII 与 token 落库；并覆盖 Finding 1：fixture 调 `create_order` 抛未预期异常（提交前崩溃 → 对账 404 → 同 jti 重签提交成功且只有 1 单/无重复审计；提交后崩溃 → 对账查到订单 → `order_reconciled`+`replayed=true`；崩溃后重提遇 price_changed→`stale`；崩溃后审批过期→failed+`409 approval_expired` 不提交；恢复对账不可达→保持状态+503）、fixture 4xx 失败→approval `failed` 且再次 approve 返回 `409 approval_failed`。
+- `tests/backend/test_mysql_integration.py`（`@pytest.mark.mysql`）用真实 MySQL 8.4（`TEST_DATABASE_URL`，独立测试库）+ 真实 fixture 应用（默认隔离临时 SQLite；可设 `TEST_FIXTURE_DATABASE_URL` 用独立 MySQL schema，避免与 backend 共用 schema）+ 真实 Redis（`TEST_REDIS_URL` 可选；未设置时用 in-memory limiter）。覆盖 Alembic 迁移/表结构、happy/reject/price_changed chaos/submit_timeout_after_commit 对账/提交前崩溃后重放恢复（同 jti 重签被真实 fixture 接受、1 单、无重复审计）/重复与并发 approve（两请求均返回 200 `awaiting_payment`+同一订单；fixture 1 单；`approval_approved` 1 次；`order_submitted<=1`；`order_verified+order_reconciled==1`）/角色错误/过期/审计链/PII/token 扫描、真实 Redis 限流与 `/healthz`。fixture 测试仍使用 `TEST_DATABASE_URL` 的 `fixture_*` 表（与 backend 表按顺序运行、互不 drop）；backend e2e 的 fixture 实例运行在隔离 DB/文件，不共享 backend schema。
 
 ## 限制与后续
 
 - Demo 会话是固定 `X-Demo-User`（`employee`/`manager`/`finance`），不是真实认证/RBAC；生产需替换。
 - M1b1 无真实 LLM/多步 loop/PolicyEngine/RAG/Playwright/MCP/n8n/React/eval 5 条场景（M1b2/M2/M3+）。
 - 涨价后仅停在 `awaiting_user_confirmation`（approval `stale`）；M1b1 未提供“同 run 重新确认并发起新审批”的端点，需要新建 run；`rejected → planning` 替代方案也不自动执行。
-- 传输超时/504 对账：查到订单 → `awaiting_payment`；查不到 → `failed` + 人工接管（不自动重提）；对账时 fixture 仍不可达 → 保持 `reconciling` 并返回 503（M1b1 无后台重试/人工对账端点，需后续 M2/M3 恢复流程补全）。
-- `GET /api/approvals/{id}` 在重复 approve 并发时可能返回 `executing` 中间态（首请求仍在执行）；最终以 `GET /api/runs/{id}` / fixture 订单审计为准。
+- 传输超时/504 对账：查到订单 → `awaiting_payment`；查不到 → `failed` + approval `failed` + 人工接管（本请求不自动重提；`failed` 后需新建 run）；对账时 fixture 不可达 → 保持 `reconciling` 并返回 503；之后可再次 `approve` 触发只读对账恢复（M1b1 无后台自动重试/人工对账独立端点，需后续 M2/M3 恢复流程补全）。
+- 进程若在 `approve` 提交 `approved`+`executing` 后、fixture 调用/验证期间崩溃，DB 中无 token 明文（仅 `jti`）；恢复依赖再次 `POST /api/approvals/{id}/approve` 的对账/同 jti 重签逻辑（见上）。同一时刻并发 approve 时，非首个请求可能先完成 `order_reconciled` 而首个请求随后返回当前状态（`replayed=true`），以最终 `GET /api/runs/{id}` 与 fixture 审计为准。
 - Redis 限流 fail-open（Redis 不可用不阻塞业务，但 `/healthz` 报 degraded）；限流不是安全边界，幂等/审批/条件提交由 MySQL + fixture 强制。
 - 管理接口鉴权加固、fixture audit 鉴权等按任务卡留待 M1b2/后续。

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -236,8 +237,15 @@ def test_api_submit_timeout_not_found_marks_failed_without_resubmit(tmp_path: Pa
         assert fake_client.call_count("GET /api/orders?idempotency_key") == 1
         with app.state.session_factory() as session:
             run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
             assert run is not None and run.task_state == "failed"
             assert run.stop_reason == "order_not_found_after_timeout"
+            assert approval.decision == "failed"
+            assert approval.reason == "order_not_found_after_timeout"
+            assert approval.jti is not None
+            assert approval.approver_id == "manager"
             steps = session.scalars(
                 select(Step).where(Step.run_id == run_id).order_by(Step.step_no.asc())
             ).all()
@@ -246,6 +254,15 @@ def test_api_submit_timeout_not_found_marks_failed_without_resubmit(tmp_path: Pa
             assert ("reconcile_order", "not_found") in by_action
         assert "run_failed" in _audit_types(app, run_id)
         assert client.get("/api/audit/verify", headers=EMPLOYEE_HEADERS).json()["valid"] is True
+        replay = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert replay.status_code == 409
+        assert error_type(replay) == "approval_failed"
+        assert replay.json()["run"]["task_state"] == "failed"
+        assert replay.json()["error"]["approval_decision"] == "failed"
+        assert fake_client.call_count("POST /api/orders") == 1
+        assert fake_client.call_count("GET /api/orders?idempotency_key") == 1
 
 
 def test_api_submit_transport_unreachable_stays_reconciling(tmp_path: Path) -> None:
@@ -272,10 +289,22 @@ def test_api_submit_transport_unreachable_stays_reconciling(tmp_path: Path) -> N
         replay = client.post(
             f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
         )
-        assert replay.status_code == 200
-        assert replay.json()["replayed"] is True
-        assert replay.json()["task_state"] == "reconciling"
+        assert replay.status_code == 503
+        replay_body = replay.json()
+        assert replay_body["error"]["error_type"] == "fixture_unavailable"
+        assert replay_body["error"]["retryable"] is True
+        assert replay_body["run"]["task_state"] == "reconciling"
+        assert replay_body["error"]["approval_decision"] == "approved"
         assert fake_client.call_count("POST /api/orders") == 1
+        assert fake_client.call_count("GET /api/orders?idempotency_key") == 2
+        event_types = _audit_types(app, run_id)
+        assert event_types.count("reconcile_failed") == 2
+        assert event_types.count("order_submit_unknown") == 1
+        with app.state.session_factory() as session:
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert approval.decision == "approved"
 
 
 def test_api_submit_token_error_marks_run_failed(tmp_path: Path) -> None:
@@ -298,16 +327,294 @@ def test_api_submit_token_error_marks_run_failed(tmp_path: Path) -> None:
             approval = session.scalars(
                 select(Approval).where(Approval.approval_id == created["approval_id"])
             ).one()
-            assert approval.decision == "approved"
+            assert approval.decision == "failed"
+            assert approval.reason == "invalid_approval_token"
             assert approval.jti is not None
-        assert "run_failed" in _audit_types(app, run_id)
+            assert approval.approver_id == "manager"
+            assert approval.decided_at is not None
+        event_types = _audit_types(app, run_id)
+        assert event_types.count("run_failed") == 1
+        assert event_types.count("approval_approved") == 1
         replay = client.post(
             f"/api/approvals/{created['approval_id']}/approve", headers=MANAGER_HEADERS
         )
-        assert replay.status_code == 200
-        assert replay.json()["replayed"] is True
-        assert replay.json()["task_state"] == "failed"
+        assert replay.status_code == 409
+        replay_body = replay.json()
+        assert replay_body["error"]["error_type"] == "approval_failed"
+        assert replay_body["error"]["decision"] == "failed"
+        assert replay_body["error"]["approval_decision"] == "failed"
+        assert replay_body["error"]["reason"] == "invalid_approval_token"
+        assert replay_body["run"]["task_state"] == "failed"
         assert fake_client.call_count("POST /api/orders") == 1
+        assert _audit_types(app, run_id) == event_types
+
+
+def test_api_approved_replay_crash_before_submit_recovers_with_same_jti(
+    tmp_path: Path,
+) -> None:
+    fake = FakeFixtureClient(secret="test-hmac-key-m1b1-0001")
+    fake.unexpected_before_create_error = RuntimeError("simulated crash during submit")
+    with sqlite_backend(
+        tmp_path, fake=fake, raise_server_exceptions=False
+    ) as (client, app, fake_client):
+        created = _create_run(client)
+        run_id = created["run_id"]
+        approval_id = created["approval_id"]
+        crashed = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert crashed.status_code == 500
+        assert error_type(crashed) == "internal_error"
+        first_token = fake_client.last_token
+        assert first_token is not None
+        assert fake_client.call_count("POST /api/orders") == 1
+        assert fake_client.orders == {}
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert run is not None and run.task_state == "executing"
+            assert approval.decision == "approved"
+            first_jti = approval.jti
+            assert first_jti is not None
+
+        recovered = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert recovered.status_code == 200, recovered.text
+        body = recovered.json()
+        assert body["task_state"] == "awaiting_payment"
+        assert body["stop_reason"] == "awaiting_payment"
+        assert body["approval_decision"] == "approved"
+        assert body["approver_id"] == "manager"
+        assert body["order"]["status"] == "awaiting_payment"
+        assert body["order"]["order_id"].startswith("order_fake_")
+        assert fake_client.last_token == first_token
+        assert fake_client.call_count("POST /api/orders") == 2
+        assert fake_client.call_count("GET /api/orders?idempotency_key") == 1
+        assert fake_client.call_count("GET /api/orders/{id}") == 1
+        assert len(fake_client.orders) == 1
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert run is not None and run.task_state == "awaiting_payment"
+            assert run.stop_reason == "awaiting_payment"
+            assert approval.decision == "approved"
+            assert approval.jti == first_jti
+            steps = session.scalars(
+                select(Step).where(Step.run_id == run_id).order_by(Step.step_no.asc())
+            ).all()
+            assert [step.step_no for step in steps] == list(range(1, len(steps) + 1))
+        event_types = _audit_types(app, run_id)
+        assert event_types.count("approval_approved") == 1
+        assert event_types.count("order_submitted") == 1
+        assert event_types.count("order_verified") == 1
+        assert event_types.count("order_reconciled") == 0
+        assert event_types.count("run_failed") == 0
+        assert client.get("/api/audit/verify", headers=EMPLOYEE_HEADERS).json()["valid"] is True
+
+        replay = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert replay.status_code == 200
+        replay_body = replay.json()
+        assert replay_body["replayed"] is True
+        assert replay_body["order"]["order_id"] == body["order"]["order_id"]
+        assert fake_client.call_count("POST /api/orders") == 2
+        assert len(fake_client.orders) == 1
+        assert _audit_types(app, run_id) == event_types
+
+
+def test_api_approved_replay_crash_after_fixture_commit_reconciles_found_order(
+    tmp_path: Path,
+) -> None:
+    fake = FakeFixtureClient(secret="test-hmac-key-m1b1-0001")
+    fake.unexpected_after_create_error = RuntimeError("simulated crash after commit")
+    with sqlite_backend(
+        tmp_path, fake=fake, raise_server_exceptions=False
+    ) as (client, app, fake_client):
+        created = _create_run(client)
+        run_id = created["run_id"]
+        approval_id = created["approval_id"]
+        crashed = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert crashed.status_code == 500
+        assert len(fake_client.orders) == 1
+        order_id = next(iter(fake_client.orders))
+        assert fake_client.call_count("POST /api/orders") == 1
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert run is not None and run.task_state == "executing"
+            assert approval.decision == "approved"
+            jti = approval.jti
+
+        recovered = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert recovered.status_code == 200, recovered.text
+        body = recovered.json()
+        assert body["replayed"] is True
+        assert body["task_state"] == "awaiting_payment"
+        assert body["stop_reason"] == "awaiting_payment"
+        assert body["order"]["order_id"] == order_id
+        assert fake_client.call_count("POST /api/orders") == 1
+        assert fake_client.call_count("GET /api/orders?idempotency_key") == 1
+        assert fake_client.call_count("GET /api/orders/{id}") == 0
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert run is not None and run.task_state == "awaiting_payment"
+            assert approval.decision == "approved"
+            assert approval.jti == jti
+            assert approval.approver_id == "manager"
+            assert approval.decided_at is not None
+        event_types = _audit_types(app, run_id)
+        assert event_types.count("approval_approved") == 1
+        assert event_types.count("order_reconciled") == 1
+        assert event_types.count("order_submitted") == 0
+        assert event_types.count("order_verified") == 0
+        assert event_types.count("run_failed") == 0
+        assert client.get("/api/audit/verify", headers=EMPLOYEE_HEADERS).json()["valid"] is True
+
+
+def test_api_approved_replay_crash_recovery_price_changed_marks_stale(
+    tmp_path: Path,
+) -> None:
+    fake = FakeFixtureClient(secret="test-hmac-key-m1b1-0001")
+    fake.unexpected_before_create_error = RuntimeError("simulated crash during submit")
+    with sqlite_backend(
+        tmp_path, fake=fake, raise_server_exceptions=False
+    ) as (client, app, fake_client):
+        created = _create_run(client, sku="NS-L5")
+        run_id = created["run_id"]
+        approval_id = created["approval_id"]
+        crashed = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert crashed.status_code == 500
+        fake_client.submit_mode = "price_changed"
+        recovered = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert recovered.status_code == 409, recovered.text
+        body = recovered.json()
+        assert body["error"]["error_type"] == "price_changed"
+        assert body["error"]["approval_decision"] == "stale"
+        assert body["run"]["task_state"] == "awaiting_user_confirmation"
+        assert fake_client.call_count("POST /api/orders") == 2
+        assert fake_client.call_count("GET /api/orders?idempotency_key") == 1
+        assert fake_client.orders == {}
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert run is not None and run.task_state == "awaiting_user_confirmation"
+            assert approval.decision == "stale"
+            assert approval.reason == "price_changed"
+            assert approval.jti is not None
+        event_types = _audit_types(app, run_id)
+        assert event_types.count("approval_approved") == 1
+        assert event_types.count("price_changed") == 1
+        assert event_types.count("order_submitted") == 0
+        assert client.get("/api/audit/verify", headers=EMPLOYEE_HEADERS).json()["valid"] is True
+
+
+def test_api_approved_replay_crash_recovery_expired_fails_without_submit(
+    tmp_path: Path,
+) -> None:
+    fake = FakeFixtureClient(secret="test-hmac-key-m1b1-0001")
+    fake.unexpected_before_create_error = RuntimeError("simulated crash during submit")
+    with sqlite_backend(
+        tmp_path, fake=fake, raise_server_exceptions=False
+    ) as (client, app, fake_client):
+        created = _create_run(client)
+        run_id = created["run_id"]
+        approval_id = created["approval_id"]
+        crashed = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert crashed.status_code == 500
+        with app.state.session_factory() as session:
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            approval.expires_at = int(time.time()) - 5
+            session.commit()
+        expired = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert expired.status_code == 409, expired.text
+        body = expired.json()
+        assert body["error"]["error_type"] == "approval_expired"
+        assert body["error"]["approval_decision"] == "failed"
+        assert body["error"]["manual_intervention_required"] is True
+        assert body["run"]["task_state"] == "failed"
+        assert body["run"]["stop_reason"] == "approval_expired"
+        assert fake_client.call_count("POST /api/orders") == 1
+        assert fake_client.call_count("GET /api/orders?idempotency_key") == 1
+        assert fake_client.orders == {}
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert run is not None and run.task_state == "failed"
+            assert approval.decision == "failed"
+            assert approval.reason == "approval_expired"
+            assert approval.jti is not None
+        assert _audit_types(app, run_id).count("run_failed") == 1
+        assert client.get("/api/audit/verify", headers=EMPLOYEE_HEADERS).json()["valid"] is True
+
+
+def test_api_approved_replay_reconcile_unavailable_keeps_current_state(
+    tmp_path: Path,
+) -> None:
+    fake = FakeFixtureClient(secret="test-hmac-key-m1b1-0001")
+    fake.unexpected_before_create_error = RuntimeError("simulated crash during submit")
+    with sqlite_backend(
+        tmp_path, fake=fake, raise_server_exceptions=False
+    ) as (client, app, fake_client):
+        created = _create_run(client)
+        run_id = created["run_id"]
+        approval_id = created["approval_id"]
+        crashed = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert crashed.status_code == 500
+        fake_client.reconcile_unavailable = True
+        unavailable = client.post(
+            f"/api/approvals/{approval_id}/approve", headers=MANAGER_HEADERS
+        )
+        assert unavailable.status_code == 503, unavailable.text
+        body = unavailable.json()
+        assert body["error"]["error_type"] == "fixture_unavailable"
+        assert body["error"]["retryable"] is True
+        assert body["error"]["approval_decision"] == "approved"
+        assert body["run"]["task_state"] == "executing"
+        assert fake_client.call_count("POST /api/orders") == 1
+        assert fake_client.call_count("GET /api/orders?idempotency_key") == 1
+        assert fake_client.orders == {}
+        with app.state.session_factory() as session:
+            run = session.get(Run, run_id)
+            approval = session.scalars(
+                select(Approval).where(Approval.approval_id == approval_id)
+            ).one()
+            assert run is not None and run.task_state == "executing"
+            assert approval.decision == "approved"
+        event_types = _audit_types(app, run_id)
+        assert event_types.count("reconcile_failed") == 1
+        assert event_types.count("run_failed") == 0
+        assert client.get("/api/audit/verify", headers=EMPLOYEE_HEADERS).json()["valid"] is True
 
 
 def test_api_reject_and_idempotent_replay(tmp_path: Path) -> None:

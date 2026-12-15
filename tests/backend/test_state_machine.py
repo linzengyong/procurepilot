@@ -37,6 +37,11 @@ from backend.agent.state_machine import (
         (TaskState.RECONCILING, TaskState.AWAITING_PAYMENT, {}),
         (TaskState.RECONCILING, TaskState.COMPLETED, {"external_confirmed": True}),
         (TaskState.RECONCILING, TaskState.FAILED, {}),
+        (
+            TaskState.RECONCILING,
+            TaskState.AWAITING_USER_CONFIRMATION,
+            {"quote_revalidation_failed": True},
+        ),
         (TaskState.AWAITING_PAYMENT, TaskState.COMPLETED, {"external_confirmed": True}),
         (TaskState.REJECTED, TaskState.PLANNING, {}),
         (TaskState.REJECTED, TaskState.CANCELLED, {}),
@@ -96,14 +101,15 @@ def test_state_machine_completed_requires_external_confirmation() -> None:
 
 
 def test_state_machine_executing_reconfirmation_requires_quote_revalidation_failure() -> None:
-    with pytest.raises(InvalidStateTransition) as exc_info:
-        validate_transition(TaskState.EXECUTING, TaskState.AWAITING_USER_CONFIRMATION)
-    assert exc_info.value.code == "quote_revalidation_required"
-    validate_transition(
-        TaskState.EXECUTING,
-        TaskState.AWAITING_USER_CONFIRMATION,
-        quote_revalidation_failed=True,
-    )
+    for source in (TaskState.EXECUTING, TaskState.RECONCILING):
+        with pytest.raises(InvalidStateTransition) as exc_info:
+            validate_transition(source, TaskState.AWAITING_USER_CONFIRMATION)
+        assert exc_info.value.code == "quote_revalidation_required"
+        validate_transition(
+            source,
+            TaskState.AWAITING_USER_CONFIRMATION,
+            quote_revalidation_failed=True,
+        )
     with pytest.raises(InvalidStateTransition):
         validate_transition(TaskState.EXECUTING, TaskState.PLANNING)
 
