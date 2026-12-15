@@ -147,8 +147,9 @@ def test_token_rejects_tampering_expiry_and_missing_claims() -> None:
         verify_token(token, "different-key")
     assert exc_info.value.error_type == "invalid_approval_token"
 
+    tampered_sig = sig_part[:-1] + ("A" if sig_part[-1] != "A" else "B")
     with pytest.raises(TokenError) as exc_info:
-        verify_token(f"{payload_part}.{sig_part[:-1]}A", HMAC_KEY)
+        verify_token(f"{payload_part}.{tampered_sig}", HMAC_KEY)
     assert exc_info.value.error_type == "invalid_approval_token"
 
     with pytest.raises(TokenError) as exc_info:
