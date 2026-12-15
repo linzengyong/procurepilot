@@ -44,6 +44,22 @@
 - 风险：真实模型行为仅以 acceptance 子集验收；完整 Real Gate 需 M6b 扩展场景与 RAG；`--mode real` 需外网与本地 key，人工执行。
 - 给 M3 接口：`create_app(..., model_provider=..., browser_session_factory=..., event_sink=..., checkpointer=...)` 注入缝已用；runtime 仍为 headless approval（M3 替换 `interrupt()`/审批卡时保持 `POST /api/approvals`、审计与 `no_order_without_valid_approval` 契约）；eval 新 actions/checks 可继续扩展。
 
+## 主 Agent 复核（2026-12-15）
+
+- Review：检查 schema/loader（agent actions/ci_model/新 checks/frozen gate）、runner CI/Real 模型注入隔离与 key scrub、runtime 证据、报告 gate ci/real、5 条新场景、CI `eval-ci`；未发现阻塞问题。确认 CI 模式显式 `Settings(_env_file=None, deepseek_api_key="")` + scripted provider，不构造真实 DeepSeek；Real 模式缺 key/环境错误 fail-loud 不写报告；报告 `protocol_full_gate_enforced=false`（subset acceptance）诚实标注。
+- 主 Agent 独立验证（HEAD `8daa7a5`）：
+  - `ruff check backend/ fixture/ eval/ tests/`：通过
+  - `mypy backend/ fixture/ eval/ tests/`：通过（88 files）
+  - `pytest -m "not mysql" -q`：**228 passed, 20 deselected**
+  - 真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL schema + Chromium：`pytest -m mysql -q` → **20 passed, 228 deselected**
+  - `python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m2b-main-ci`：**10/10 passed、gate passed、exit 0**；`environment.model={provider:scripted,network_access:false}`、`frozen=true`、`scope=full`；M1 5 场景 `tokens/cost_cny/tool_calls/runtime` 为 null，M2 5 场景采集真实 runtime usage/tool_calls/checkpoints/browser sessions；无 key/token/JWT
+  - `python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m2b-main-real`：**2/2 passed、gate passed、exit 0**；真实 `deepseek-flash`/thinking `disabled`；happy 3279 tokens/6 tool_calls/8 checkpoints/1 session，resume 6553 tokens/10 tool_calls/13 checkpoints/2 sessions/`resume_count=1`/2 plan calls；两场景均 `awaiting_payment`/1 单/`order_verified`/双链 valid
+  - 真实 key 扫描（程序读 `.env` key 仅输出布尔）：`key_in_json=False`、`key_in_md=False`；无 `Bearer`/`Authorization`/`eyJ`/`sk-`；报告未出现 `deepseek_api_key` 字段
+  - secret scan exit 0；`docker compose config --quiet` exit 0；验证后 compose 已 down（保留 volume），未动 n8n
+- 说明：Real 模型的 token 数与所选 SKU 可能随真实模型波动（主 Agent 独立复跑结果与 subagent 首次运行 token 略异，均通过且均选 NS-A1）；摘要记录首次运行数字，本 section 记录独立复跑数字。
+- 未运行：GitHub Actions 远程流水线（仓库未推送）；完整 30 条/RAG Real Gate（M6b）；容器内 runtime Chromium（限制未变）。
+- 结论：M2b 可合并；M2 完成。
+
 ## 重点 review 文件
 
 - `eval/schema.py`、`eval/checks.py`、`eval/runner.py`、`eval/report.py`、`eval/run_eval.py`、`eval/gate.yaml`

@@ -4,7 +4,7 @@
 
 ProcurePilot 是一个面向企业采购场景的有界浏览器 Agent 平台：它能在受控商城之间比价、按采购政策推荐商品、在人工确认与审批后提交订单，并在超时、重复提交、页面注入等异常下保证可恢复、可对账、可评估。
 
-> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b 已完成**（合同与骨架、fixture 商城、后端核心与脚本化垂直切片、eval 场景骨架 + 5 条初始场景 + CI 集成 + Redis Lua 原子限流；M2a LangGraph runtime / DeepSeek `deepseek-flash` / PolicyEngine / Playwright / MySQL checkpoints / 预算；M2b Runtime Eval 5 条新场景（总计 10 条）+ CI 10/10 + 真实 DeepSeek Real 验收 + `eval/gate.yaml` 冻结）。下一步：**M3**（LangGraph `interrupt()` 审批卡 / 前端审批集成 / 注入场景扩展）。
+> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b 已完成**（合同与骨架、fixture 商城、后端核心与脚本化垂直切片、eval 场景骨架 + 5 条初始场景 + CI 集成 + Redis Lua 原子限流；M2a LangGraph runtime / DeepSeek `deepseek-flash` / PolicyEngine / Playwright / MySQL checkpoints / 预算；M2b Runtime Eval 5 条新场景（总计 10 条）+ CI 10/10 + 真实 DeepSeek Real 验收 + `eval/gate.yaml` 冻结）。下一步：**M3**（LangGraph `interrupt()` 审批交接 / 审批卡数据 / 安全层与审计 hash chain / TOCTOU / 注入防线 + 15 条场景）。
 
 ---
 

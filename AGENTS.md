@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M2 完成（M2a Agent Runtime 核心 + M2b Runtime Eval 10 条场景/CI 10/10/真实 DeepSeek acceptance 验收/`eval/gate.yaml` 冻结）；下一步 M3（LangGraph `interrupt()` 审批卡/前端集成/注入场景扩展）
+- 当前阶段：M2 完成（M2a Agent Runtime 核心 + M2b Runtime Eval 10 条场景/CI 10/10/真实 DeepSeek acceptance 验收/`eval/gate.yaml` 冻结）；下一步 M3（LangGraph `interrupt()` 审批交接/审批卡数据/安全层/审计/TOCTOU/注入防线 + 15 条场景）
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
