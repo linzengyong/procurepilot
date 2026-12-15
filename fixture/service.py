@@ -36,14 +36,16 @@ from fixture.catalog import (
 from fixture.chaos import get_chaos
 from fixture.db import write_guard
 from fixture.errors import FixtureError
-from fixture.models import Draft, DraftQuote, Order, Product, UsedToken
+from fixture.models import ChaosState, Draft, DraftQuote, Order, Product, UsedToken
 from fixture.schemas import (
     DevTokenRequest,
     DevTokenResponse,
     DraftCreateRequest,
     DraftResponse,
+    InvoiceInput,
     OrderCreateRequest,
     OrderResponse,
+    ShippingInput,
 )
 from fixture.security import (
     ApprovalClaims,
@@ -77,6 +79,61 @@ class FixtureService:
 
     # ------------------------------------------------------------------ drafts
     def create_draft(self, req: DraftCreateRequest) -> DraftResponse:
+        return self._create_draft(req, audit_event_type="draft_created")
+
+    def reconfirm_draft(self, draft_id: str) -> DraftResponse:
+        with self.session_factory() as session:
+            old = session.get(Draft, draft_id)
+            if old is None:
+                raise FixtureError(
+                    404,
+                    "draft_not_found",
+                    f"draft {draft_id} was not found",
+                    suggested_fix="create a new draft before reconfirming",
+                )
+            try:
+                payload = json.loads(old.payload_json)
+            except json.JSONDecodeError as exc:
+                raise FixtureError(
+                    500,
+                    "draft_payload_corrupt",
+                    "stored draft payload is not valid JSON",
+                    suggested_fix="create a new draft",
+                ) from exc
+            shipping_raw = payload.get("shipping") if isinstance(payload, dict) else None
+            invoice_raw = payload.get("invoice") if isinstance(payload, dict) else None
+            if not isinstance(shipping_raw, dict) or not isinstance(invoice_raw, dict):
+                raise FixtureError(
+                    500,
+                    "draft_payload_corrupt",
+                    "stored draft payload is missing shipping/invoice",
+                    suggested_fix="create a new draft",
+                )
+            req = DraftCreateRequest(
+                merchant_id=old.merchant_id,
+                sku=old.sku,
+                qty=old.qty,
+                shipping=ShippingInput(
+                    recipient=str(shipping_raw.get("recipient", "")),
+                    phone=str(shipping_raw.get("phone", "")),
+                    address=str(shipping_raw.get("address", "")),
+                    method=str(shipping_raw.get("method") or "standard"),
+                ),
+                invoice=InvoiceInput(
+                    type=str(invoice_raw.get("type") or "personal"),
+                    title=str(invoice_raw.get("title", "")),
+                    tax_id=(
+                        str(invoice_raw["tax_id"])
+                        if invoice_raw.get("tax_id") not in (None, "")
+                        else None
+                    ),
+                ),
+            )
+        return self._create_draft(req, audit_event_type="draft_reconfirmed")
+
+    def _create_draft(
+        self, req: DraftCreateRequest, *, audit_event_type: str
+    ) -> DraftResponse:
         if get_merchant(req.merchant_id) is None:
             raise FixtureError(
                 404,
@@ -172,7 +229,7 @@ class FixtureService:
             session.add(quote)
             append_audit(
                 session,
-                event_type="draft_created",
+                event_type=audit_event_type,
                 actor="fixture",
                 idempotency_key=idempotency_key,
                 payload_hash=payload_hash,
@@ -394,6 +451,58 @@ class FixtureService:
         )
 
     # ---------------------------------------------------------- chaos: pricing
+    def _maybe_apply_quote_version_change(self, draft_id: str) -> None:
+        """One-time quote version bump: only quote_version moves, never price/total.
+
+        The chaos row is consumed in the same transaction as the bump so a later
+        reconfirmed draft will not be affected again.
+        """
+        is_sqlite = self.engine.dialect.name == "sqlite"
+        with write_guard(self.engine), self.session_factory() as session:
+            chaos_stmt = select(ChaosState).where(ChaosState.id == 1)
+            if not is_sqlite:
+                chaos_stmt = chaos_stmt.with_for_update()
+            chaos_row = session.execute(chaos_stmt).scalar_one_or_none()
+            if chaos_row is None:
+                return
+            try:
+                active = json.loads(chaos_row.scenarios_json)
+            except json.JSONDecodeError:
+                active = []
+            if not isinstance(active, list) or "quote_version_changed_after_approval" not in active:
+                return
+            draft_stmt = select(Draft).where(Draft.draft_id == draft_id)
+            if not is_sqlite:
+                draft_stmt = draft_stmt.with_for_update()
+            draft = session.execute(draft_stmt).scalar_one_or_none()
+            if draft is None:
+                return
+            old_version = int(draft.quote_version)
+            new_version = old_version + 1
+            try:
+                original_payload = json.loads(draft.payload_json)
+            except json.JSONDecodeError:
+                original_payload = {}
+            new_payload = build_order_payload(
+                merchant_id=draft.merchant_id,
+                sku=draft.sku,
+                qty=draft.qty,
+                unit_price_cents=draft.unit_price_cents,
+                quote_version=new_version,
+                shipping=original_payload.get("shipping", {}),
+                invoice=original_payload.get("invoice", {}),
+                shipping_fee_cents=draft.shipping_fee_cents,
+            )
+            draft.quote_version = new_version
+            draft.payload_json = canonical_json(new_payload)
+            draft.payload_hash = compute_payload_hash(new_payload)
+            draft.updated_at = now_iso()
+            chaos_row.scenarios_json = canonical_json(
+                [str(item) for item in active if str(item) != "quote_version_changed_after_approval"]
+            )
+            chaos_row.updated_at = now_iso()
+            session.commit()
+
     def _maybe_apply_price_change(self, draft_id: str) -> None:
         is_sqlite = self.engine.dialect.name == "sqlite"
         with write_guard(self.engine), self.session_factory() as session:
@@ -579,6 +688,7 @@ class FixtureService:
                         "current_expected_total": format_cents(draft.expected_total_cents),
                     },
                     suggested_fix="re-observe the draft and request a new approval token for the current quote",
+                    audit_event_type="quote_version_mismatch",
                 )
             if claims.payload_hash != snapshot.payload_hash:
                 self._reject_token(
@@ -670,10 +780,13 @@ class FixtureService:
                 suggested_fix="use the idempotency_key generated when the draft was created",
             )
 
-        # Price chaos runs only after the token is bound to this draft snapshot
+        # Chaos mutations run only after the token is bound to this draft snapshot
         # (payload_hash) and the request carries the draft's idempotency_key; replays
-        # and rejected bindings/conflicts never mutate prices or write price_changed.
-        if "price_changed_after_approval" in get_chaos(self.engine):
+        # and rejected bindings/conflicts never mutate drafts or write chaos audits.
+        active_chaos = get_chaos(self.engine)
+        if "quote_version_changed_after_approval" in active_chaos:
+            self._maybe_apply_quote_version_change(req.draft_id)
+        if "price_changed_after_approval" in active_chaos:
             self._maybe_apply_price_change(req.draft_id)
 
         with self.session_factory() as session:
@@ -737,6 +850,7 @@ class FixtureService:
                     "current_expected_total": format_cents(draft_snapshot.expected_total_cents),
                 },
                 suggested_fix="re-observe the draft and request a new approval token for the current quote_version",
+                audit_event_type="quote_version_mismatch",
             )
         if draft_snapshot.payload_hash != snapshot.payload_hash:
             self._reject_submit(

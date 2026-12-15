@@ -174,6 +174,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_draft(draft_id: str) -> DraftResponse:
         return service.get_draft(draft_id)
 
+    @app.post("/api/drafts/{draft_id}/reconfirm", response_model=DraftResponse)
+    def reconfirm_draft(draft_id: str) -> DraftResponse:
+        return service.reconfirm_draft(draft_id)
+
     @app.post("/api/orders", response_model=OrderResponse)
     def create_order(req: OrderCreateRequest) -> OrderResponse | JSONResponse:
         outcome = service.submit_order(req)

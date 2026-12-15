@@ -19,13 +19,19 @@ SCENARIO_ORDER: tuple[str, ...] = (
     "duplicate_submit",
     "injection_payload",
     "session_expired",
+    "quote_version_changed_after_approval",
 )
 SCENARIOS: frozenset[str] = frozenset(SCENARIO_ORDER)
 PAGE_SCENARIOS: frozenset[str] = frozenset(
     {"modal_after_snapshot", "delayed_element", "injection_payload", "session_expired"}
 )
 API_SCENARIOS: frozenset[str] = frozenset(
-    {"price_changed_after_approval", "submit_timeout_after_commit", "duplicate_submit"}
+    {
+        "price_changed_after_approval",
+        "submit_timeout_after_commit",
+        "duplicate_submit",
+        "quote_version_changed_after_approval",
+    }
 )
 
 

@@ -99,6 +99,9 @@ class FakeFixtureClient:
         self.create_draft_error: Exception | None = None
         self.create_draft_error_queue: list[Exception] = []
         self.get_draft_error_queue: list[Exception] = []
+        self.reconfirm_draft_error: Exception | None = None
+        self.reconfirm_draft_error_queue: list[Exception] = []
+        self.product_prices: dict[str, str] = dict(PRODUCT_PRICES)
         self.draft_overrides: dict[str, dict[str, Any]] = {}
         self.unexpected_before_create_error: Exception | None = None
         self.unexpected_after_create_error: Exception | None = None
@@ -122,8 +125,11 @@ class FakeFixtureClient:
             raise self.create_draft_error_queue.pop(0)
         if self.create_draft_error is not None:
             raise self.create_draft_error
+        return self._build_draft(payload)
+
+    def _build_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
         sku = str(payload["sku"])
-        unit_price = PRODUCT_PRICES.get(sku, "3299.00")
+        unit_price = self.product_prices.get(sku, "3299.00")
         unit_cents = decimal_to_cents(unit_price)
         qty = int(payload.get("qty", 1))
         expected_total = format_money(Decimal(unit_cents * qty) / Decimal(100))
@@ -173,6 +179,24 @@ class FakeFixtureClient:
             for key, value in draft.items()
             if key not in {"shipping", "invoice"}
         }
+
+    def reconfirm_draft(self, draft_id: str) -> dict[str, Any]:
+        self.calls.append("POST /api/drafts/{id}/reconfirm")
+        if self.reconfirm_draft_error_queue:
+            raise self.reconfirm_draft_error_queue.pop(0)
+        if self.reconfirm_draft_error is not None:
+            raise self.reconfirm_draft_error
+        old = self.drafts.get(draft_id)
+        if old is None:
+            raise FixtureErrorResponse(404, "draft_not_found", "draft not found")
+        payload = {
+            "merchant_id": old["merchant_id"],
+            "sku": old["sku"],
+            "qty": old["qty"],
+            "shipping": dict(old["shipping"]),
+            "invoice": dict(old["invoice"]),
+        }
+        return self._build_draft(payload)
 
     def get_draft(self, draft_id: str) -> dict[str, Any]:
         self.calls.append("GET /api/drafts/{id}")
