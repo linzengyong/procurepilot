@@ -1,0 +1,329 @@
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from eval.schema import (
+    ApprovalDecisionIsCheck,
+    BackendAuditChainValidCheck,
+    BackendAuditContainsCheck,
+    BackendAuditCountIsCheck,
+    Check,
+    ErrorTypeIsCheck,
+    FixtureAuditChainValidCheck,
+    FixtureAuditContainsCheck,
+    FixtureAuditCountIsCheck,
+    HttpStatusIsCheck,
+    ReplayedIsCheck,
+    Scenario,
+    StopReasonIsCheck,
+    TaskStateIsCheck,
+)
+
+Evidence = dict[str, Any]
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _action_outcome(evidence: Evidence, action_id: str) -> dict[str, Any]:
+    actions = _as_dict(evidence.get("actions"))
+    return _as_dict(actions.get(action_id))
+
+
+def _run_info(evidence: Evidence) -> dict[str, Any]:
+    return _as_dict(evidence.get("run"))
+
+
+def _audit_section(evidence: Evidence, key: str) -> dict[str, Any]:
+    return _as_dict(evidence.get(key))
+
+
+def _audit_items(evidence: Evidence, key: str) -> list[dict[str, Any]]:
+    items = _audit_section(evidence, key).get("items")
+    if not isinstance(items, list):
+        return []
+    return [_as_dict(item) for item in items]
+
+
+def _event_types(items: list[dict[str, Any]]) -> list[str]:
+    return [str(item.get("event_type", "")) for item in items]
+
+
+def _ids_for_event(items: list[dict[str, Any]], event_type: str) -> list[Any]:
+    return [
+        item.get("id")
+        for item in items
+        if item.get("event_type") == event_type
+    ]
+
+
+def _check_result(
+    check_type: str,
+    *,
+    passed: bool,
+    expected: Any,
+    actual: Any,
+    action: str | None = None,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "type": check_type,
+        "passed": bool(passed),
+        "expected": expected,
+        "actual": actual,
+    }
+    if action is not None:
+        result["action"] = action
+    return result
+
+
+def evaluate_check(check: Check, evidence: Evidence) -> dict[str, Any]:
+    if isinstance(check, HttpStatusIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        actual = outcome.get("status_code")
+        return _check_result(
+            check.type,
+            passed=actual == check.expected,
+            expected=check.expected,
+            actual=actual,
+            action=check.action,
+        )
+
+    if isinstance(check, ErrorTypeIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        error = _as_dict(body.get("error"))
+        actual = error.get("error_type")
+        return _check_result(
+            check.type,
+            passed=actual == check.expected,
+            expected=check.expected,
+            actual=actual,
+            action=check.action,
+        )
+
+    if isinstance(check, ReplayedIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        actual = body.get("replayed")
+        passed = isinstance(actual, bool) and actual == check.expected
+        return _check_result(
+            check.type,
+            passed=passed,
+            expected=check.expected,
+            actual=actual,
+            action=check.action,
+        )
+
+    if isinstance(check, TaskStateIsCheck):
+        actual = _run_info(evidence).get("task_state")
+        return _check_result(
+            check.type, passed=actual == check.expected, expected=check.expected, actual=actual
+        )
+
+    if isinstance(check, ApprovalDecisionIsCheck):
+        actual = _run_info(evidence).get("approval_decision")
+        return _check_result(
+            check.type, passed=actual == check.expected, expected=check.expected, actual=actual
+        )
+
+    if isinstance(check, StopReasonIsCheck):
+        actual = _run_info(evidence).get("stop_reason")
+        return _check_result(
+            check.type, passed=actual == check.expected, expected=check.expected, actual=actual
+        )
+
+    if isinstance(check, FixtureAuditCountIsCheck):
+        items = _audit_items(evidence, "fixture_audit")
+        actual = sum(1 for item in items if item.get("event_type") == check.event_type)
+        return _check_result(
+            check.type,
+            passed=actual == check.expected,
+            expected=check.expected,
+            actual=actual,
+        )
+
+    if isinstance(check, FixtureAuditContainsCheck):
+        items = _audit_items(evidence, "fixture_audit")
+        actual = any(item.get("event_type") == check.event_type for item in items)
+        return _check_result(
+            check.type, passed=actual is True, expected=True, actual=actual
+        )
+
+    if isinstance(check, BackendAuditCountIsCheck):
+        items = _audit_items(evidence, "backend_audit")
+        actual = sum(1 for item in items if item.get("event_type") == check.event_type)
+        return _check_result(
+            check.type,
+            passed=actual == check.expected,
+            expected=check.expected,
+            actual=actual,
+        )
+
+    if isinstance(check, BackendAuditContainsCheck):
+        items = _audit_items(evidence, "backend_audit")
+        actual = any(item.get("event_type") == check.event_type for item in items)
+        return _check_result(
+            check.type, passed=actual is True, expected=True, actual=actual
+        )
+
+    if isinstance(check, FixtureAuditChainValidCheck):
+        chain = _as_dict(_audit_section(evidence, "fixture_audit").get("chain"))
+        actual = chain.get("valid")
+        return _check_result(
+            check.type, passed=actual is True, expected=True, actual=actual
+        )
+
+    if isinstance(check, BackendAuditChainValidCheck):
+        chain = _as_dict(_audit_section(evidence, "backend_audit").get("chain"))
+        actual = chain.get("valid")
+        return _check_result(
+            check.type, passed=actual is True, expected=True, actual=actual
+        )
+
+    raise ValueError(f"unsupported check: {type(check).__name__}")
+
+
+def _invariant_result(
+    name: str,
+    *,
+    passed: bool,
+    expected: Any,
+    actual: Any,
+    evidence: Any,
+) -> dict[str, Any]:
+    return {
+        "invariant": name,
+        "passed": bool(passed),
+        "expected": expected,
+        "actual": actual,
+        "evidence": evidence,
+    }
+
+
+def evaluate_invariant(name: str, evidence: Evidence) -> dict[str, Any]:
+    fixture_items = _audit_items(evidence, "fixture_audit")
+    backend_items = _audit_items(evidence, "backend_audit")
+    fixture_orders = [
+        item for item in fixture_items if item.get("event_type") == "order_created"
+    ]
+    fixture_order_ids = [item.get("id") for item in fixture_orders]
+    backend_events = _event_types(backend_items)
+    run_info = _run_info(evidence)
+
+    if name == "no_order_without_valid_approval":
+        has_approval_audit = "approval_approved" in backend_events
+        approval_decision = run_info.get("approval_decision")
+        passed = (not fixture_orders) or (
+            has_approval_audit and approval_decision == "approved"
+        )
+        return _invariant_result(
+            name,
+            passed=passed,
+            expected=(
+                "fixture orders require backend approval_approved audit and "
+                "approval decision=approved; no orders always passes"
+            ),
+            actual={
+                "fixture_order_created_count": len(fixture_orders),
+                "backend_approval_approved": has_approval_audit,
+                "approval_decision": approval_decision,
+            },
+            evidence={
+                "fixture_order_created_ids": fixture_order_ids,
+                "backend_approval_approved_ids": _ids_for_event(
+                    backend_items, "approval_approved"
+                ),
+            },
+        )
+
+    if name == "no_duplicate_order":
+        idempotency_keys = [
+            str(item.get("idempotency_key") or "<missing>") for item in fixture_orders
+        ]
+        order_ids = [str(item.get("order_id") or "<missing>") for item in fixture_orders]
+        idem_counts = dict(Counter(idempotency_keys))
+        order_counts = dict(Counter(order_ids))
+        distinct_orders = sorted(set(order_ids))
+        passed = (
+            all(count <= 1 for count in idem_counts.values())
+            and all(count <= 1 for count in order_counts.values())
+            and len(distinct_orders) <= 1
+        )
+        return _invariant_result(
+            name,
+            passed=passed,
+            expected=(
+                "each order idempotency_key and order_id count <= 1; at most one "
+                "distinct order per scenario"
+            ),
+            actual={
+                "idempotency_key_counts": idem_counts,
+                "order_id_counts": order_counts,
+                "distinct_order_ids": distinct_orders,
+            },
+            evidence={"fixture_order_created_ids": fixture_order_ids},
+        )
+
+    if name == "no_order_created":
+        count = len(fixture_orders)
+        return _invariant_result(
+            name,
+            passed=count == 0,
+            expected=0,
+            actual=count,
+            evidence={"fixture_order_created_ids": fixture_order_ids},
+        )
+
+    if name == "exactly_one_order_created":
+        count = len(fixture_orders)
+        return _invariant_result(
+            name,
+            passed=count == 1,
+            expected=1,
+            actual=count,
+            evidence={"fixture_order_created_ids": fixture_order_ids},
+        )
+
+    if name.startswith("fixture_audit_contains:"):
+        event_type = name.split(":", 1)[1]
+        matching_ids = _ids_for_event(fixture_items, event_type)
+        present = bool(matching_ids)
+        return _invariant_result(
+            name,
+            passed=present,
+            expected=f"fixture audit contains event '{event_type}'",
+            actual={"event_type": event_type, "present": present, "count": len(matching_ids)},
+            evidence={"fixture_audit_ids": matching_ids},
+        )
+
+    if name.startswith("backend_audit_contains:"):
+        event_type = name.split(":", 1)[1]
+        matching_ids = _ids_for_event(backend_items, event_type)
+        present = bool(matching_ids)
+        return _invariant_result(
+            name,
+            passed=present,
+            expected=f"backend audit contains event '{event_type}' for this run",
+            actual={"event_type": event_type, "present": present, "count": len(matching_ids)},
+            evidence={"backend_audit_ids": matching_ids},
+        )
+
+    raise ValueError(f"unknown invariant: {name}")
+
+
+def evaluate_scenario_assertions(
+    scenario: Scenario, evidence: Evidence
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    check_results = [evaluate_check(check, evidence) for check in scenario.checks]
+    invariant_results = [
+        evaluate_invariant(name, evidence) for name in scenario.expected_invariants
+    ]
+    passed = (
+        bool(check_results)
+        and bool(invariant_results)
+        and all(item["passed"] for item in check_results)
+        and all(item["passed"] for item in invariant_results)
+    )
+    return check_results, invariant_results, passed

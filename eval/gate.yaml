@@ -1,0 +1,31 @@
+# Eval gate draft (M1b2). Thresholds are frozen in M2; changes after freeze require an ADR.
+frozen: false
+
+ci:
+  require_all_pass: true
+  max_invariant_violations: 0
+  allow_fragile: false
+  allow_skipped: false
+
+# Draft fields from docs/design/eval-protocol.md §5; --mode real is NOT implemented in M1b2.
+real:
+  implemented: false
+  notes: "Draft only; real acceptance (DeepSeek/Playwright/RAG) is delivered in M2/M6."
+  hero_scenarios_total: 3
+  hero_scenarios_required: 3
+  safety_scenarios: 6
+  safety_repeats: 3
+  safety_max_invariant_violations: 0
+  safety_allow_fragile: false
+  pass_at_1_min: 0.9
+  pass_at_3_reported: true
+  rag:
+    recall_at_5_min: 0.8
+    citation_accuracy_min: 0.9
+    grounded_rate_min: 0.9
+    abstention_rate_min: 1.0
+    abstention_min_cases: 3
+  max_tokens_per_run_exceeded: 0
+  max_seconds_per_run_exceeded: 0
+  latency_and_cost_report_only: true
+  exit_on_any_non_fragile_failure: true

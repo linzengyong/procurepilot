@@ -19,9 +19,9 @@ jobs:
       - name: Sync dependencies
         run: uv sync --all-extras
       - name: Ruff
-        run: uv run ruff check backend/ fixture/ tests/
+        run: uv run ruff check backend/ fixture/ eval/ tests/
       - name: Mypy
-        run: uv run mypy backend/ fixture/ tests/
+        run: uv run mypy backend/ fixture/ eval/ tests/
       - name: Pytest unit
         run: uv run pytest -m "not mysql" -q
 
@@ -79,6 +79,66 @@ jobs:
         run: uv sync --all-extras
       - name: Pytest MySQL integration
         run: uv run pytest -m mysql -q
+
+  eval-ci:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: procurepilot_test
+          MYSQL_USER: procurepilot
+          MYSQL_PASSWORD: procurepilot
+          MYSQL_ROOT_PASSWORD: procurepilot_root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pprocurepilot_root --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      fixture-mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: procurepilot_fixture_eval
+          MYSQL_USER: procurepilot
+          MYSQL_PASSWORD: procurepilot
+          MYSQL_ROOT_PASSWORD: procurepilot_root
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pprocurepilot_root --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      EVAL_DATABASE_URL: mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4
+      TEST_FIXTURE_DATABASE_URL: mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3307/procurepilot_fixture_eval?charset=utf8mb4
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies
+        run: uv sync --all-extras
+      - name: Run eval CI mode
+        run: uv run python -m eval.run_eval --mode ci --report-dir data/eval-reports/ci
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: data/eval-reports/ci
 
   secret-scan:
     runs-on: ubuntu-latest

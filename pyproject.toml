@@ -28,6 +28,7 @@ dev = [
     "mypy>=1.10",
     "pre-commit>=3.7",
     "detect-secrets>=1.5",
+    "pyyaml>=6.0",
 ]
 
 [build-system]
