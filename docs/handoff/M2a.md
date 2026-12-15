@@ -52,6 +52,21 @@
 - 可复用接口：`backend.app.factory.create_app(..., model_provider=..., browser_session_factory=..., event_sink=..., checkpointer=...)`；`ScriptedModelProvider`；`POST /api/agent/runs`/`/resume` 响应含 `steps`（node/action/status/payload：`observation_hash`、`browser_session_id`、`observation_completed`/`policy_evaluated`/`policy_rejected`/`draft_created`/`approval_requested`/`draft_verified`/`run_paused_budget`/`run_resumed`/`run_awaiting_approval` 审计）与 `usage/window_usage/recommendation/draft/error`。
 - 风险：真实 DeepSeek 仅做 provider 探针（未在 CI/自动测试中跑完整 runtime 真实模型采购）；容器内缺 Chromium；审批仍为 M1 headless（M3 换 interrupt/审批卡）。
 
+## 主 Agent 复核（2026-12-15）
+
+- Review Finding 1/2 修复 commit `4e92dd8` 已复核：`resume_pending` 同事务持久化 + planning 崩溃重试路径（无 pending/已有 draft/approval 均 409）、`run.completed` 仅在成功 approve 后发送且 payload 仅安全字段；代码与新增单测/MySQL 集成测试确认。
+- 主 Agent 独立运行（HEAD `c1e41eb`）：
+  - `ruff check backend/ fixture/ eval/ tests/`：通过
+  - `mypy backend/ fixture/ eval/ tests/`：通过（88 files）
+  - `pytest -m "not mysql" -q`：**217 passed, 20 deselected**（含真实 Chromium `browser` 测试）
+  - 真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL schema + Chromium：`pytest -m mysql -q` → **20 passed, 217 deselected**
+  - `python -m eval.run_eval --mode ci --repeat 1`（真实 MySQL/Redis/fixture）：**5/5 passed、gate passed、exit 0**
+  - `scripts/real_model_probe.py`：exit 0；`deepseek-flash` structured `proposal_valid=true`（378ms/244 tokens，`thinking.type=disabled`、`reasoning_content_present=false`）、tool_call `get_draft` `arguments_valid=true`（361 tokens）、`thinking=enabled` 对照 `reasoning_content_present=true`；输出无 key/Bearer
+  - secret scan exit 0；`docker compose config --quiet` exit 0；`docker compose up -d --build` 四服务 healthy，`/healthz` 全 ok，M1 API smoke（创建→approve→`awaiting_payment`）通过；已 `down`（保留 volume），未动 n8n
+- 额外修复（主 Agent 验证时发现的既有 flaky 测试）：`tests/fixture/test_security_unit.py` 篡改签名用 `sig_part[:-1] + "A"`，当原签名末位恰为 `A` 时 token 未变导致偶发失败；改为确定性切换末位字符（commit `c1e41eb`），仅测试改动。
+- 未运行：GitHub Actions 远程流水线（未推送）；真实 DeepSeek 完整 runtime 采购留 M2b Real 验收。
+- 结论：M2a 可合并。
+
 ## 主 Agent 重点 review 文件
 
 - 安全/运行时：`backend/agent/runtime.py`、`backend/agent/policy.py`、`backend/agent/browser.py`、`backend/agent/checkpoint.py`、`backend/app/runtime_service.py`、`backend/app/factory.py`、`backend/app/routes.py`、`backend/model/provider.py`
