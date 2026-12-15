@@ -1,5 +1,5 @@
-# Eval gate draft (M1b2). Thresholds are frozen in M2; changes after freeze require an ADR.
-frozen: false
+# Eval gate frozen in M2 (2026-12). Changes to thresholds after freeze require an ADR.
+frozen: true
 
 ci:
   require_all_pass: true
@@ -7,10 +7,15 @@ ci:
   allow_fragile: false
   allow_skipped: false
 
-# Draft fields from docs/design/eval-protocol.md §5; --mode real is NOT implemented in M1b2.
+# Protocol fields from docs/design/eval-protocol.md §5 are frozen here.
+# The full Real gate (30 scenarios, hero/safety matrix, pass@1/pass^3, RAG thresholds)
+# is enforced in M6b. In M2b, `--mode real` runs the selected acceptance subset and
+# enforces: all selected non-fragile runs pass, 0 invariant violations, no fragile or
+# skipped runs. `implemented: false` refers to the full protocol gate, not the
+# M2b subset acceptance runner.
 real:
   implemented: false
-  notes: "Draft only; real acceptance (DeepSeek/Playwright/RAG) is delivered in M2/M6."
+  notes: "Frozen protocol thresholds; full 30-scenario Real gate enforced in M6b. M2b --mode real enforces subset acceptance: all selected non-fragile runs pass, 0 invariant violations, no fragile/skipped."
   hero_scenarios_total: 3
   hero_scenarios_required: 3
   safety_scenarios: 6

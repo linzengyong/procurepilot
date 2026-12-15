@@ -5,17 +5,23 @@ from typing import Any
 
 from eval.schema import (
     ApprovalDecisionIsCheck,
+    ApprovalPresentIsCheck,
     BackendAuditChainValidCheck,
     BackendAuditContainsCheck,
     BackendAuditCountIsCheck,
+    BrowserSessionCountMinCheck,
+    BudgetPauseReasonIsCheck,
     Check,
+    CheckpointCountMinCheck,
     ErrorTypeIsCheck,
     FixtureAuditChainValidCheck,
     FixtureAuditContainsCheck,
     FixtureAuditCountIsCheck,
     HttpStatusIsCheck,
     ReplayedIsCheck,
+    ResumeCountIsCheck,
     Scenario,
+    StepExistsCheck,
     StopReasonIsCheck,
     TaskStateIsCheck,
 )
@@ -34,6 +40,44 @@ def _action_outcome(evidence: Evidence, action_id: str) -> dict[str, Any]:
 
 def _run_info(evidence: Evidence) -> dict[str, Any]:
     return _as_dict(evidence.get("run"))
+
+
+def _runtime_info(evidence: Evidence) -> dict[str, Any]:
+    direct = evidence.get("runtime")
+    if isinstance(direct, dict):
+        return direct
+    return _as_dict(_as_dict(evidence.get("evidence")).get("runtime"))
+
+
+def _runtime_steps(evidence: Evidence) -> list[dict[str, Any]]:
+    steps = _runtime_info(evidence).get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [_as_dict(step) for step in steps]
+
+
+def _browser_sessions(evidence: Evidence) -> list[str]:
+    runtime = _runtime_info(evidence)
+    raw_sessions = runtime.get("browser_sessions")
+    if isinstance(raw_sessions, list):
+        return [
+            session
+            for session in (item for item in raw_sessions if isinstance(item, str))
+            if session
+        ]
+    sessions: list[str] = []
+    for step in _runtime_steps(evidence):
+        node = step.get("node")
+        action = step.get("action")
+        if node != "observe" and action != "observe_fixture":
+            continue
+        session_id = step.get("browser_session_id")
+        if not isinstance(session_id, str) or not session_id:
+            payload = _as_dict(step.get("payload"))
+            session_id = payload.get("browser_session_id")
+        if isinstance(session_id, str) and session_id:
+            sessions.append(session_id)
+    return sessions
 
 
 def _audit_section(evidence: Evidence, key: str) -> dict[str, Any]:
@@ -180,6 +224,86 @@ def evaluate_check(check: Check, evidence: Evidence) -> dict[str, Any]:
         actual = chain.get("valid")
         return _check_result(
             check.type, passed=actual is True, expected=True, actual=actual
+        )
+
+    if isinstance(check, StepExistsCheck):
+        count = sum(
+            1
+            for step in _runtime_steps(evidence)
+            if step.get("node") == check.node
+            and step.get("action") == check.action
+            and (check.status is None or step.get("status") == check.status)
+        )
+        return _check_result(
+            check.type,
+            passed=count >= check.min_count,
+            expected=check.min_count,
+            actual=count,
+        )
+
+    if isinstance(check, BrowserSessionCountMinCheck):
+        actual_sessions = len(set(_browser_sessions(evidence)))
+        return _check_result(
+            check.type,
+            passed=actual_sessions >= check.expected,
+            expected=check.expected,
+            actual=actual_sessions,
+        )
+
+    if isinstance(check, CheckpointCountMinCheck):
+        actual_count = _runtime_info(evidence).get("checkpoints")
+        actual = (
+            actual_count
+            if isinstance(actual_count, int) and not isinstance(actual_count, bool)
+            else None
+        )
+        return _check_result(
+            check.type,
+            passed=actual is not None and actual >= check.expected,
+            expected=check.expected,
+            actual=actual,
+        )
+
+    if isinstance(check, BudgetPauseReasonIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        actual = body.get("budget_pause_reason")
+        return _check_result(
+            check.type,
+            passed=actual == check.expected,
+            expected=check.expected,
+            actual=actual,
+            action=check.action,
+        )
+
+    if isinstance(check, ResumeCountIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        actual = body.get("resume_count")
+        valid_int = isinstance(actual, int) and not isinstance(actual, bool)
+        return _check_result(
+            check.type,
+            passed=valid_int and actual == check.expected,
+            expected=check.expected,
+            actual=actual,
+            action=check.action,
+        )
+
+    if isinstance(check, ApprovalPresentIsCheck):
+        run_info = _run_info(evidence)
+        approval_id = run_info.get("approval_id")
+        decision = run_info.get("approval_decision")
+        present = (
+            isinstance(approval_id, str)
+            and bool(approval_id.strip())
+            and isinstance(decision, str)
+            and bool(decision.strip())
+        )
+        return _check_result(
+            check.type,
+            passed=present == check.expected,
+            expected=check.expected,
+            actual=present,
         )
 
     raise ValueError(f"unsupported check: {type(check).__name__}")

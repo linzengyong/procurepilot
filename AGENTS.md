@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M2a 完成（Agent Runtime 核心：LangGraph/DeepSeek/PolicyEngine/Playwright/MySQL checkpoint/预算/扩展缝）；下一步 M2b（新增 eval 场景/Real 验收/gate 冻结）
+- 当前阶段：M2 完成（M2a Agent Runtime 核心 + M2b Runtime Eval 10 条场景/CI 10/10/真实 DeepSeek acceptance 验收/`eval/gate.yaml` 冻结）；下一步 M3（LangGraph `interrupt()` 审批交接/审批卡数据/安全层/审计/TOCTOU/注入防线 + 15 条场景）
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -72,11 +72,11 @@ uv run python scripts/real_model_probe.py
 # 后端迁移
 uv run alembic upgrade head
 
-# 评测（M1b2 CI 集成：scripted 垂直切片 + 真实 fixture + 真实 MySQL/Redis，无外网/无密钥）
-uv run python -m eval.run_eval --mode ci
+# 评测（M2b CI 集成：10 条场景，scripted provider + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci
 
-# 评测（Real 验收：DeepSeek + BGE-M3，人工执行，不进 CI；M1b2 尚未实现，会明确非零退出）
-uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1
+# 评测（Real 验收：真实 DeepSeek deepseek-flash + Chromium + fixture/MySQL/Redis，人工执行，不进 CI；缺失 DEEPSEEK_API_KEY 非零退出不写报告）
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m2b-real
 
 # 起服务
 uv run uvicorn backend.app.main:app --reload --port 8000
