@@ -42,6 +42,21 @@
 - Runtime 证据：observe step payload 新增 `injection_detected`/`injection_signals`；backend audit 新增 `injection_detected`/`draft_reconfirmed` 及关联键；graph checkpoint state 新增 `approval_card`/`gate_decision`/`gate_reconfirm_count`（`interrupts` 可查）；runner 现有 `_summarize_steps` 可按需白名单加入 `injection_detected`/`injection_signals`/`draft_reconfirmed` 证据。
 - 现有 `create_app(..., model_provider=..., browser_session_factory=..., event_sink=..., checkpointer=...)` 注入缝不变；新增 M3b eval actions/checks 尚未实现。
 
+## 主 Agent 复核（2026-12-15）
+
+- 逐行审查：`tool_gateway.py`、`approval_card.py`、`injection.py`、`browser.py`、`runtime.py`、`service.py`（approve/reject/revalidation/stale/lazy expiry/reconfirm/audit 关联）、`runtime_service.py`、`routes.py`、migration 0002、fixture `quote_version` chaos 与 `reconfirm` 端点；确认 token 仅由 Gateway 在 fixture `POST /api/orders` 请求体注入，无直接 `create_order` 绕过，日志只含 run/approval id 无 token/secret；`_settle_expired_approval`/approve/reject/stale 状态机与 hash chain 保持；未发现阻塞问题。
+- 主 Agent 独立验证（HEAD `6d77ffe`）：
+  - `ruff check backend/ fixture/ eval/ tests/`：通过
+  - `mypy backend/ fixture/ eval/ tests/`：通过（98 files）
+  - `pytest -m "not mysql" -q`：**255 passed, 24 deselected**
+  - 真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + Chromium：`pytest -m mysql -q` → **24 passed, 255 deselected**
+  - 现有 10 条 CI eval：`--mode ci --repeat 1 --report-dir data/eval-reports/m3a-main-ci` → **10/10 passed、gate passed、exit 0**；runtime happy/resume 采集真实 tokens/tools/checkpoints/sessions；无真实 key/token/JWT/PII
+  - Real 验收：`--mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3a-main-real` → **2/2 passed、gate passed、exit 0**；真实 `deepseek-flash`/thinking disabled；resume 6716 tokens/10 tools/14 checkpoints/2 sessions；happy 3356 tokens/6 tools/9 checkpoints/1 session；均 `awaiting_payment`/1 单；报告 `key_hit=False`、无 `Bearer`/`Authorization`/`eyJ`/`sk-`/`approval_token`
+  - secret scan exit 0；`docker compose config --quiet` exit 0；验证后 compose 已 down（保留 volume），n8n 未动
+- 已知非阻塞说明：`reconfirm` 后不重跑 PolicyEngine（新金额由审批卡展示并由主管再次审批；如后续要求硬预算二次校验，可在 M4/M6 前补）；若 reconfirm 时 graph 恢复失败，DB/新 approval 仍可正常审批，仅旧 checkpoint 可能残留挂起（业务安全不受影响，已由恢复失败测试覆盖）。
+- 未运行：GitHub Actions 远程流水线（仓库未推送）；完整 30 条/RAG Real Gate（M6b）；容器内 runtime Chromium（限制未变）。
+- 结论：M3a 可合并；下一步 M3b。
+
 ## 重点 review 文件
 
 - 安全/核心：`backend/agent/tool_gateway.py`、`backend/agent/approval_card.py`、`backend/agent/injection.py`、`backend/agent/runtime.py`、`backend/agent/browser.py`、`backend/app/service.py`、`backend/app/runtime_service.py`、`backend/app/approval_cards.py`、`backend/app/routes.py`、`backend/app/models.py`、`backend/migrations/versions/0002_approval_card_and_consumption.py`

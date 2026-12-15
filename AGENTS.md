@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M2 完成；M3a 安全核心实现完成（分支 `feat/m3a-safety-core`，待主 Agent review 合并：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway、同 run `reconfirm`、注入检测、浏览器边界加固、审计关联键、fixture 新 chaos/reconfirm 端点；现有 eval 10/10 与 Real 2/2 保持通过）；下一步 M3b（15/16 条 eval 场景/checks/probe 与 Real 回归，之后再合并 M3）
+- 当前阶段：M2 完成；M3a 安全核心已合并（LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、注入检测、浏览器边界加固、审计关联键、fixture 新 chaos/reconfirm 端点；现有 eval 10/10 与 Real 2/2 保持通过）；下一步 M3b（新增 eval 场景/checks/probe 到 15+ 条并做 CI/Real 回归，完成 M3）
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现

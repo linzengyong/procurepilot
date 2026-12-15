@@ -4,7 +4,7 @@
 
 ProcurePilot 是一个面向企业采购场景的有界浏览器 Agent 平台：它能在受控商城之间比价、按采购政策推荐商品、在人工确认与审批后提交订单，并在超时、重复提交、页面注入等异常下保证可恢复、可对账、可评估。
 
-> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b 已完成；M3a 安全核心已完成（分支 `feat/m3a-safety-core`，待 review 合并）**：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、Prompt Injection 检测、浏览器边界加固、审计关联键、fixture 新 chaos + reconfirm 端点；现有 10 条 CI eval 10/10 与 Real acceptance 2/2 保持通过。下一步：**M3b**（在 M3a 接口上补 15/16 条 eval 场景、probe/check 扩展与 Real 回归，再合并 M3）。
+> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b / M3a 已完成**：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、Prompt Injection 检测、浏览器边界加固、审计关联键、fixture 新 chaos + reconfirm 端点；现有 10 条 CI eval 10/10 与 Real acceptance 2/2 保持通过。下一步：**M3b**（在 M3a 接口上补新增 eval 场景、probe/check 扩展与 CI/Real 回归，完成 M3）。
 
 ---
 
