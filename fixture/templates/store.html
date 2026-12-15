@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ store.name }} · 搜索{% endblock %}
+{% block content %}
+<section class="store-home" data-testid="store-home" data-store="{{ store.id }}">
+  <div class="store-hero theme-{{ store.theme }}">
+    <div>
+      <h1 data-testid="store-name">{{ store.name }}</h1>
+      <p>{{ store.tagline }}</p>
+    </div>
+    <form class="search-form" method="get" action="/{{ store.id }}" data-testid="search-form">
+      <input type="search" name="q" value="{{ query }}" placeholder="搜索手机型号、品牌、参数…" aria-label="搜索商品" data-testid="search-input">
+      <button type="submit" class="button primary" data-testid="search-submit">搜索</button>
+    </form>
+  </div>
+
+  <p class="result-count" data-testid="result-count">共 {{ products|length }} 件商品{% if query %}（关键词：{{ query }}）{% endif %}</p>
+
+  <div class="product-grid">
+    {% for p in products %}
+    <article class="product-card" data-testid="product-card" data-sku="{{ p.sku }}">
+      <div class="product-thumb theme-{{ store.id }}"><span>{{ p.brand }}</span></div>
+      <h3 data-testid="product-name">
+        <a href="/{{ store.id }}/product/{{ p.sku }}" data-testid="product-link">{{ p.name }}</a>
+      </h3>
+      <p class="brand" data-testid="product-brand">{{ p.brand }}</p>
+      <p class="price" data-testid="product-price">¥{{ p.price }}</p>
+      <p class="meta">
+        <span data-testid="product-stock">{{ p.stock }} 件</span> ·
+        <span data-testid="product-lead-time">{{ p.lead_time_days }} 天发货</span> ·
+        保修 {{ p.warranty_months }} 个月
+      </p>
+      <p class="review" data-testid="product-review-summary">{{ p.review_summary }}</p>
+      <a class="button" href="/{{ store.id }}/product/{{ p.sku }}" data-testid="product-detail-link">查看详情</a>
+    </article>
+    {% else %}
+    <p class="empty" data-testid="no-results">没有找到匹配的商品。</p>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

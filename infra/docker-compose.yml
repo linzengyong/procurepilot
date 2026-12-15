@@ -1,0 +1,61 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-procurepilot}
+      MYSQL_USER: ${MYSQL_USER:-procurepilot}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-procurepilot}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-procurepilot_root}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  fixture:
+    build:
+      context: ..
+      dockerfile: fixture/Dockerfile
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      FIXTURE_DATABASE_URL: mysql+pymysql://${MYSQL_USER:-procurepilot}:${MYSQL_PASSWORD:-procurepilot}@mysql:3306/${MYSQL_DATABASE:-procurepilot}?charset=utf8mb4
+      FIXTURE_APPROVAL_SECRET: ${FIXTURE_APPROVAL_SECRET:-dev-only-approval-secret-change-me}
+      FIXTURE_DEV_MODE: ${FIXTURE_DEV_MODE:-false}
+      FIXTURE_ADMIN_TOKEN: ${FIXTURE_ADMIN_TOKEN:-dev-only-change-me}
+    ports:
+      - "8100:8100"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # M1b/M4 placeholders: only started when their profile is explicitly requested.
+  redis:
+    image: redis:7-alpine
+    profiles: ["m1b"]
+    ports:
+      - "6379:6379"
+
+  chroma:
+    image: chromadb/chroma:0.5.23
+    profiles: ["m4"]
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+
+volumes:
+  mysql_data:
+  chroma_data:

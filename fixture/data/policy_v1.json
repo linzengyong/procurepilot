@@ -1,0 +1,12 @@
+{
+  "policy_version": "v1",
+  "currency": "CNY",
+  "budget_limit_cny": "4000.00",
+  "brand_whitelist": ["Aurora", "Nova", "Lumen", "Kestrel"],
+  "warranty_min_months": 12,
+  "approval_required_for_all_irreversible": true,
+  "approval_threshold_cny": "0.00",
+  "max_quantity_per_order": 1,
+  "default_quantity": 1,
+  "notes": "Synthetic policy v1 for ProcurePilot fixture: budget cap, brand whitelist, warranty floor, one unit per order, supervisor approval for every irreversible purchase."
+}

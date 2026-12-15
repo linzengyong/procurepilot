@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}404 · ProcurePilot Fixture{% endblock %}
+{% block content %}
+<section class="card not-found" data-testid="not-found">
+  <h1>404 · 未找到</h1>
+  <p>{{ message }}</p>
+  <p><a class="button" href="/" data-testid="back-home">返回首页</a></p>
+</section>
+{% endblock %}

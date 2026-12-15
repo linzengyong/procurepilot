@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}订单 {{ order.order_id }} · {{ store.name }}{% endblock %}
+{% block content %}
+<section class="card order-page" data-testid="order-page" data-order-id="{{ order.order_id }}">
+  <h1>订单状态</h1>
+  <p class="status-line">状态：<strong data-testid="order-status" data-order-status="{{ order.status }}">{{ order.status }}</strong></p>
+  <p>审批状态：<strong data-testid="approval-status" data-approval-status="approved">已通过一次性审批令牌校验</strong></p>
+  <dl class="order-facts">
+    <dt>订单号</dt><dd data-testid="order-id">{{ order.order_id }}</dd>
+    <dt>店铺</dt><dd>{{ store.name }}</dd>
+    <dt>商品 SKU</dt><dd data-testid="order-sku">{{ order.sku }}</dd>
+    <dt>数量</dt><dd data-testid="order-qty">{{ order.qty }}</dd>
+    <dt>单价</dt><dd data-testid="order-unit-price">¥{{ order.unit_price }}</dd>
+    <dt>订单总额</dt><dd data-testid="order-total">¥{{ order.expected_total }}</dd>
+    <dt>报价版本</dt><dd data-testid="order-quote-version">{{ order.quote_version }}</dd>
+    <dt>幂等键</dt><dd data-testid="order-idempotency-key">{{ order.idempotency_key }}</dd>
+    <dt>载荷哈希</dt><dd data-testid="order-payload-hash">{{ order.payload_hash }}</dd>
+    <dt>创建时间</dt><dd data-testid="order-created-at">{{ order.created_at }}</dd>
+    <dt>收货信息（已脱敏）</dt><dd>{{ order.shipping.recipient }} / {{ order.shipping.phone }} / {{ order.shipping.address_hash }}</dd>
+    <dt>发票信息（已脱敏）</dt><dd>{{ order.invoice.type }} / {{ order.invoice.title }} / {{ order.invoice.tax_id }}</dd>
+  </dl>
+  <p class="small">订单已创建并等待人工付款；Agent 不执行支付。</p>
+  <p><a class="button" href="/{{ store.id }}" data-testid="back-to-store">返回 {{ store.name }}</a></p>
+</section>
+{% endblock %}

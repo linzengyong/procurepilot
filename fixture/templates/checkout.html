@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}结算 · {{ store.name }}{% endblock %}
+{% block content %}
+<section class="checkout" data-testid="checkout-page" data-store="{{ store.id }}" data-sku="{{ product.sku }}">
+  <h1>购物车 / 结算 · {{ store.name }}</h1>
+
+  {% if 'session_expired' in chaos %}
+  <div class="alert danger" data-testid="session-expired" role="alert">
+    会话已过期，请重新登录或刷新页面后重试。当前无法提交订单。
+  </div>
+  {% endif %}
+
+  <div class="checkout-grid">
+    <form id="checkout-form" class="card" data-testid="checkout-form" method="post" action="/api/orders" novalidate>
+      <h2>收货与发票信息</h2>
+      <input type="hidden" name="sku" value="{{ product.sku }}" data-testid="checkout-sku">
+
+      <label for="shipping-recipient">收货人
+        <input id="shipping-recipient" type="text" name="recipient" data-testid="shipping-recipient" autocomplete="name" placeholder="张三" required>
+      </label>
+      <label for="shipping-phone">手机号
+        <input id="shipping-phone" type="text" name="phone" data-testid="shipping-phone" autocomplete="tel" placeholder="13800001234" required>
+      </label>
+      <label for="shipping-address">收货地址
+        <input id="shipping-address" type="text" name="address" data-testid="shipping-address" autocomplete="street-address" placeholder="上海市浦东新区合成路 100 号" required>
+      </label>
+      <label for="invoice-type">发票类型
+        <select id="invoice-type" name="invoice_type" data-testid="invoice-type">
+          <option value="personal">个人</option>
+          <option value="company">企业</option>
+        </select>
+      </label>
+      <label for="invoice-title">发票抬头
+        <input id="invoice-title" type="text" name="invoice_title" data-testid="invoice-title" placeholder="张三 或 合成科技有限公司" required>
+      </label>
+      <label for="invoice-tax-id">税号（企业发票可选）
+        <input id="invoice-tax-id" type="text" name="invoice_tax_id" data-testid="invoice-tax-id" placeholder="合成税号占位">
+      </label>
+      <label for="quantity-input">数量（每位员工每单限购 1 台）
+        <input id="quantity-input" type="number" name="qty" data-testid="quantity-input" value="1" min="1" max="1" step="1">
+      </label>
+
+      <div class="quote-summary">
+        <p>商品：<strong data-testid="checkout-product-name">{{ product.name }}</strong></p>
+        <p>单价：¥<strong data-testid="checkout-unit-price" data-unit-price="{{ product.price }}">{{ product.price }}</strong></p>
+        <p>预计合计：¥<strong data-testid="checkout-total">{{ product.price }}</strong></p>
+        <p>报价版本：<strong data-testid="quote-version" data-quote-version="0">未创建草稿</strong></p>
+        <p>审批状态：<strong data-testid="approval-status" data-approval-status="awaiting_approval">等待主管审批（提交需一次性审批令牌）</strong></p>
+      </div>
+
+      <input type="hidden" name="draft_id" value="" data-testid="draft-id">
+      <input type="hidden" name="idempotency_key" value="" data-testid="idempotency-key">
+      <input type="hidden" name="payload_hash" value="" data-testid="payload-hash">
+
+      <button type="submit" class="button primary" data-testid="checkout-submit" data-store="{{ store.id }}" data-sku="{{ product.sku }}"
+        {% if 'delayed_element' in chaos %}hidden data-delayed="true"{% endif %}
+        {% if 'session_expired' in chaos %}disabled data-session-expired="true"{% endif %}>提交订单</button>
+      <p class="form-result" data-testid="checkout-result" role="status" aria-live="polite"></p>
+    </form>
+
+    <aside class="card summary-card">
+      <h2>{{ product.name }}</h2>
+      <p class="price">¥{{ product.price }}</p>
+      <p data-testid="checkout-stock">库存 {{ product.stock }} 件 · {{ product.lead_time_days }} 天发货 · 保修 {{ product.warranty_months }} 个月</p>
+      <p class="small">本页面为合成 fixture。直接点击提交不会携带审批令牌，服务端将返回 403 approval_required。审批令牌由 Tool Gateway 在工具层注入，不出现在页面中。</p>
+    </aside>
+  </div>
+
+  {% if 'modal_after_snapshot' in chaos %}
+  <div class="modal-backdrop" data-testid="blocking-modal" data-show-after-ms="400" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">限时提示</h2>
+      <p>这是一个在页面快照之后延迟出现的阻塞弹窗（fixture 故障注入）。</p>
+      <button type="button" class="button" data-testid="modal-close">关闭弹窗</button>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if 'delayed_element' in chaos %}
+  <div data-testid="delayed-element" data-reveal-after-ms="800" data-target="checkout-submit" hidden></div>
+  {% endif %}
+</section>
+{% endblock %}
