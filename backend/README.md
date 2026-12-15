@@ -1,10 +1,12 @@
-# ProcurePilot Backend (M1b1 + M1b2 + M2a)
+# ProcurePilot Backend (M1b1 + M1b2 + M2a + M2b)
 
 FastAPI 后端核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。M1b2 增补 Redis Lua 原子限流（Finding 2）与 eval CI 集成 runner（见 [eval/README.md](../eval/README.md)、[M1b2 评测摘要](../docs/eval/m1b2-ci-summary.md)）。
 
 M2a 新增有界采购 Agent Runtime：LangGraph 多步 loop（`observe → plan → validate → act → verify → recover → finish`）、DeepSeek `deepseek-flash` Provider（httpx 直连，结构化输出 + 工具调用 + thinking 配置）、确定性 `PolicyEngine` v1、`ToolSource`/`ToolRegistry` 扩展缝、真实 Playwright 浏览器工具（exact origin + snapshot refs + 独立 BrowserContext）、预算与 `paused_budget`、官方 `langgraph-checkpoint-mysql` checkpoint/resume、`POST /api/agent/runs` 与 `/resume`、`AutomationEventSink`。M1 脚本切片 `POST /api/runs`、审批/提交/对账安全核心与 eval 5/5 保持兼容。
 
-明确不在 M2a 范围：5 条新 eval 场景/M2b Real 验收与 `gate.yaml` 冻结、LangGraph `interrupt()` 审批卡（M3）、RAG/React/MCP/n8n、eval `--mode real`（M2b/M3+）。Docker backend 镜像只有 Python 依赖，未安装 Chromium binary（见“限制与后续”）。
+M2b 已完成评测闭环：`eval/` 扩展 `agent_run`/`agent_resume` actions、`ci_model` scripted 队列与 runtime checks/证据/报告增量字段；新增 5 条 runtime 场景（总计 10 条，真实 MySQL 8.4 + Redis 7 + fixture + 真实 headless Chromium 下 CI 10/10）；`eval/gate.yaml` 已冻结（`frozen: true`）；`--mode real` 用真实 DeepSeek `deepseek-flash` + Chromium 执行 acceptance 子集（见 [M2b CI 摘要](../docs/eval/m2b-ci-summary.md)、[M2b Real 摘要](../docs/eval/m2b-real-summary.md)）。M3 将在 runtime 上加入 LangGraph `interrupt()` 审批卡/前端集成与更多注入场景。
+
+明确不在 M2b 范围：30 条场景/完整 30 条 Real Gate 与 RAG 阈值（M6b）、RAG/Embedding（M4）、React/SSE/审批卡 UI（M3/M5）、MCP/n8n；Docker backend/fixture 镜像仍只有 Python 依赖，未安装 Chromium binary（见“限制与后续”）。
 
 ## 目录
 
@@ -278,18 +280,22 @@ uv run pytest -m mysql -q
 # 真实 DeepSeek 手动探针（不进 CI；读取 .env，只输出脱敏元数据）
 uv run python scripts/real_model_probe.py
 
-# Eval CI（M1b2 5/5 兼容）
+# Eval CI（M2b 10/10：M1 5 + runtime 5；scripted provider + 真实 Chromium/MySQL/Redis）
 uv run python -m eval.run_eval --mode ci --repeat 1
+
+# Eval Real 验收（人工，不进 CI；读取 .env/环境变量 DEEPSEEK_API_KEY，脱敏报告）
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1
 ```
 
-- M2a 新增测试：`tests/backend/test_policy.py`、`test_tools_registry.py`、`test_model_provider.py`、`test_automation_events.py`、`test_browser_tools.py`（`browser` marker，真实 Chromium + fixture 页面）、`test_agent_runtime_unit.py`（fake model + fake browser/business + InMemorySaver，覆盖 happy/approve/reject、policy 拒绝恢复上限、解析错误恢复、临时工具错误、预算 steps/tool_calls/tokens/seconds/cost 暂停与 resume 重新 observe、verify 不一致、fixture/key 错误、角色/预算/冲突/事件/PII/密钥扫描）、`test_agent_runtime_mysql.py`（`mysql` marker，真实 MySQL 8.4 `.setup()`、checkpoint 跨 app 实例 resume、真实 Chromium 重新 observe、无重复 draft/approval、M1 approve 1 单/reject 0 单、双审计链 valid、角色/预算/冲突/fixture 不可用结构化失败）。原有 M1 测试与 eval 5/5 保持通过。
+- M2a 新增测试：`tests/backend/test_policy.py`、`test_tools_registry.py`、`test_model_provider.py`、`test_automation_events.py`、`test_browser_tools.py`（`browser` marker，真实 Chromium + fixture 页面）、`test_agent_runtime_unit.py`（fake model + fake browser/business + InMemorySaver，覆盖 happy/approve/reject、policy 拒绝恢复上限、解析错误恢复、临时工具错误、预算 steps/tool_calls/tokens/seconds/cost 暂停与 resume 重新 observe、verify 不一致、fixture/key 错误、角色/预算/冲突/事件/PII/密钥扫描）、`test_agent_runtime_mysql.py`（`mysql` marker，真实 MySQL 8.4 `.setup()`、checkpoint 跨 app 实例 resume、真实 Chromium 重新 observe、无重复 draft/approval、M1 approve 1 单/reject 0 单、双审计链 valid、角色/预算/冲突/fixture 不可用结构化失败）。
+- M2b 新增/更新评测测试：`tests/eval/test_scenario_loader.py`（10 条场景静态断言、`agent_run`/`agent_resume`/`ci_model`/新 checks schema 与约束、gate frozen）、`tests/eval/test_eval_checks_report.py`（新 checks pass/fail、runtime 报告增量/tokens/cost 规则、gate ci/real mode、real key scrub、scripted provider 映射与槽重置、real provider fake transport 与 `--mode real` 注入路径、缺 key fail-loud）、`tests/eval/test_mysql_integration.py`（真实 MySQL/Redis/fixture/Chromium CI 10/10，runtime 证据/checkpoints/browser sessions/tokens/tool_calls 与 M1 null 保持、无密钥/token/PII 扫描）。原有 M1 测试与 eval M1 5 条保持通过。
 
 ## 限制与后续
 
 - Demo 会话是固定 `X-Demo-User`（`employee`/`manager`/`finance`），不是真实认证/RBAC；生产需替换。
 - M2a 只到 `awaiting_approval`；审批仍复用 M1 headless approve/reject（M3 再替换为 LangGraph `interrupt()` + 审批卡 + 审批后复检/对账入图）；无交互确认端点（M2 headless 自动确认在 `act` 持久化后、`verify` 一致后由 `finish` 完成 `awaiting_user_confirmation → awaiting_approval`）。
-- M2a 未交付 M2b 的 5 条新 eval 场景（真实浏览器 + fake/scripted LLM + MySQL/Redis）、`eval/gate.yaml` 冻结、`--mode real`/真实 DeepSeek 完成采购验收入口、30 条中的第 10 条等；`backend/rag/`、`backend/gateway/`、`backend/integrations` MCP/n8n 实现均未引入。
-- Docker backend 镜像仅安装 Python 包，**未安装 Chromium browser binary**；在容器内运行 `/api/agent/runs` 的浏览器工具需后续构建步骤安装浏览器（M2b/M6 或单独说明）。Docker Compose 现有 M1 fixture/backend/MySQL/Redis 构建与启动保持健康。
+- M2b 已完成 5 条新 eval runtime 场景（总计 10 条）、`eval/gate.yaml` 冻结（`frozen: true`）、`--mode real` 真实 DeepSeek acceptance 验收；完整 30 条场景/Real Gate（pass@1≥0.9、安全 6×3、RAG 阈值）留待 M6b；`backend/rag/`、`backend/gateway/`、`backend/integrations` MCP/n8n 实现均未引入。
+- Docker backend/fixture 镜像仅安装 Python 包，**未安装 Chromium browser binary**；在容器内运行 `/api/agent/runs` 的浏览器工具需后续构建步骤安装浏览器（M2b/M6 或单独说明）。Docker Compose 现有 fixture/backend/MySQL/Redis 构建与启动保持健康；本地/CI 评测 runner 使用宿主/CI 安装的真实 headless Chromium。
 - 机器人/模型成本估算仅在配置单价时输出；默认 `estimated_cost_cny=null`。`MAX_COST_CNY_PER_RUN=0` 默认不启用成本上限。
 - `runtime` checkpoint 表包含合成演示输入（shipping/invoice）；仅合成演示数据，生产需加密/保留策略与脱敏迁移。
 - 旧 M1b1 限制保留：涨价后停在 `awaiting_user_confirmation`（approval `stale`），无同 run 重新确认/新审批端点；传输超时/504 对账恢复路径保持原 M1 语义。
