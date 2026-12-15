@@ -1,22 +1,25 @@
-# ProcurePilot Backend (M1b1 + M1b2)
+# ProcurePilot Backend (M1b1 + M1b2 + M2a)
 
-FastAPI 后端最小核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。M1b2 增补 Redis Lua 原子限流（Finding 2）与 eval CI 集成 runner（见 [eval/README.md](../eval/README.md)、[M1b2 评测摘要](../docs/eval/m1b2-ci-summary.md)）。
+FastAPI 后端核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。M1b2 增补 Redis Lua 原子限流（Finding 2）与 eval CI 集成 runner（见 [eval/README.md](../eval/README.md)、[M1b2 评测摘要](../docs/eval/m1b2-ci-summary.md)）。
 
-明确不在 M1b1/M1b2 范围：真实 DeepSeek/LLM、Playwright、MCP/n8n、RAG、Model Gateway、React、eval `--mode real`（M2/M3/M6 及以后）。`backend/model/` 仅占位。
+M2a 新增有界采购 Agent Runtime：LangGraph 多步 loop（`observe → plan → validate → act → verify → recover → finish`）、DeepSeek `deepseek-flash` Provider（httpx 直连，结构化输出 + 工具调用 + thinking 配置）、确定性 `PolicyEngine` v1、`ToolSource`/`ToolRegistry` 扩展缝、真实 Playwright 浏览器工具（exact origin + snapshot refs + 独立 BrowserContext）、预算与 `paused_budget`、官方 `langgraph-checkpoint-mysql` checkpoint/resume、`POST /api/agent/runs` 与 `/resume`、`AutomationEventSink`。M1 脚本切片 `POST /api/runs`、审批/提交/对账安全核心与 eval 5/5 保持兼容。
+
+明确不在 M2a 范围：5 条新 eval 场景/M2b Real 验收与 `gate.yaml` 冻结、LangGraph `interrupt()` 审批卡（M3）、RAG/React/MCP/n8n、eval `--mode real`（M2b/M3+）。Docker backend 镜像只有 Python 依赖，未安装 Chromium binary（见“限制与后续”）。
 
 ## 目录
 
 ```
 backend/
-  app/        # FastAPI 组合根(factory/main)、路由、配置、DB、Redis 限流、FixtureClient、demo auth、审计
-  agent/      # state_machine.py、approval.py(HMAC 签发)、scripted.py(脚本化 Agent)、canonical/redaction
-  model/      # M2 占位，无 LLM 代码
+  app/        # FastAPI 组合根(factory/main)、路由、配置、DB、Redis 限流、FixtureClient、demo auth、审计、runtime_service.py
+  agent/      # state_machine.py、approval.py、scripted.py、policy.py+policies/policy_v1.json、runtime.py、browser.py、tools.py、budget.py、checkpoint.py、canonical/redaction/origins
+  model/      # provider.py(DeepSeekProvider/ModelProvider/协议模型)、fake.py(离线 ScriptedModelProvider)
+  integrations/ # tools.py(ToolSpec/ToolResult/ToolSource/ToolRegistry/LocalToolSource)、events.py(AutomationEvent/Null/JSONL)
   migrations/ # Alembic env.py + versions/0001_initial_schema.py
   Dockerfile  # python:3.12-slim + uv，非 root，uvicorn 8000
 alembic.ini   # 根目录 Alembic 配置
 ```
 
-依赖方向：`app → agent → model`；`backend` 生产代码不 import `fixture`/`eval`（由 `tests/backend/test_scripted_architecture.py` 守卫）。
+依赖方向：`app → agent → model`；`backend` 生产代码不 import `fixture`/`eval`/`mcp`/`n8n`/`openai`/`anthropic`/`chromadb`；`langgraph`/`playwright`/`langchain_core` 仅在 `backend/agent` 与 `backend/model` 内使用（由 `tests/backend/test_scripted_architecture.py` 守卫）。
 
 ## 启动
 
@@ -58,9 +61,18 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 | `FIXTURE_TIMEOUT_SECONDS` | `5` | FixtureClient 超时；`/healthz` 探测超时 2s |
 | `APPROVAL_SIGNING_SECRET` | **空，必须显式配置** | HMAC 密钥，空/空白启动即失败（构造 `create_app`/导入 `backend.app.main` 抛 `RuntimeError`）；须与 fixture `FIXTURE_APPROVAL_SECRET` 同值 |
 | `APPROVAL_TIMEOUT_SECONDS` | `600` | 审批窗口（秒）；`expires_at = int(now) + timeout` |
-| `MAX_STEPS` / `MAX_TOKENS_PER_RUN` / `MAX_SECONDS_PER_RUN` | `30` / `80000` / `300` | 写入 `runs.budget_json`；M1b1 仅记录不强制 |
+| `MAX_STEPS` / `MAX_TOKENS_PER_RUN` / `MAX_SECONDS_PER_RUN` | `30` / `80000` / `300` | M1 写入 `runs.budget_json`；M2a 作为 agent runtime 服务端预算上限 |
+| `MAX_TOOL_CALLS_PER_RUN` | `60` | M2a runtime 单窗口工具调用上限（服务端上限） |
+| `MAX_COST_CNY_PER_RUN` | `0` | M2a 成本估算上限；`0` 表示不启用成本上限（仍记录估算） |
+| `DEEPSEEK_API_KEY` | 空 | 仅内存传给 `DeepSeekProvider`（`repr` 隐藏，不落盘/日志/审计/报告）；为空时 M1/应用仍可启动，runtime 真实调用结构化返回 `model_not_configured` |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容 Chat Completions base URL（请求 `/chat/completions`） |
+| `DEEPSEEK_MODEL` | `deepseek-flash` | 官方模型 ID；校验仅接受 `deepseek-flash`（拒绝 `deepseek-chat`/`deepseek-flask`） |
+| `DEEPSEEK_THINKING` | `disabled` | 实测请求参数 `{"thinking":{"type":"disabled"}}`；`enabled` 时请求 `{"thinking":{"type":"enabled"}}` |
+| `DEEPSEEK_TIMEOUT_SECONDS` / `DEEPSEEK_MAX_RETRIES` | `30` / `2` | 只读模型调用超时与有限重试次数（仅超时/连接/429/5xx；4xx 不重试） |
+| `DEEPSEEK_INPUT_PRICE_CNY_PER_MILLION` / `DEEPSEEK_OUTPUT_PRICE_CNY_PER_MILLION` | `0` / `0` | 可配 token 单价；均为 0 时 `estimated_cost_cny=null`（不伪造成本） |
+| `AUTOMATION_EVENT_SINK` / `AUTOMATION_EVENT_LOG` | `null` / `./data/automation/events.jsonl` | ADR 0004 事件出口：`null` 或 `jsonl`；写失败仅记录 warning，不影响业务 |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Redis 固定窗口长度 |
-| `RATE_LIMIT_CREATE_RUN_MAX` / `RATE_LIMIT_APPROVAL_MAX` | `60` / `120` | 每个 demo 用户在窗口内的 `POST /api/runs` / 审批动作（approve+reject 合计）上限 |
+| `RATE_LIMIT_CREATE_RUN_MAX` / `RATE_LIMIT_APPROVAL_MAX` | `60` / `120` | 每个 demo 用户在窗口内的 `POST /api/runs` / 审批动作（approve+reject 合计）上限；M2a `POST /api/agent/runs`（scope `agent_run`）与 `/resume`（scope `agent_resume`）复用 `RATE_LIMIT_CREATE_RUN_MAX` |
 
 `.env` 不入库；`.env.example` 只有本地占位符。`main.py` 模块级 `app = create_app()` 在缺少 `APPROVAL_SIGNING_SECRET` 时导入失败（fail-closed）；测试/嵌入请用 `backend.app.factory.create_app(settings, ...)`。
 
@@ -88,6 +100,8 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 | `GET /api/runs` | 任意 demo 用户 | 可选 `limit`（1–200，默认 50），返回 `{"items": [...], "count": N}` |
 | `GET /api/approvals/{id}` | 任意 demo 用户 | 返回 `{"approval": 摘要, "run": 摘要}`；不存在 `404 approval_not_found` |
 | `GET /api/audit/verify` | 任意 demo 用户 | 内部 `verify_audit_chain()` 结果：`{"valid": true, "count": N}` 或 `{"valid": false, "count": N, "broken_at": id, "reason": "..."}` |
+| `POST /api/agent/runs` | employee | M2a runtime：请求 `{task, shipping?, invoice?, budget?}`；`budget` 可覆盖 `max_steps/max_tokens/max_tool_calls/max_seconds/max_cost_cny` 且只能**下调**（超服务端上限 `422 budget_exceeds_limit`）。同步执行图至 `awaiting_approval` / `paused_budget` / `failed`（图执行结果统一 HTTP 200，失败为 `task_state=failed` + 结构化 `error`，不包装 completed）。响应含 `run_id/task_state/run_status/stop_reason/policy_version/approval_id/recommendation/draft/usage/window_usage/budget/steps/error/policy_decision/resume_count`；无审批 token 明文。run 可用 `GET /api/runs/{id}` 查询 |
+| `POST /api/agent/runs/{run_id}/resume` | employee | M2a 恢复：仅 `paused_budget` 可恢复（其他状态 `409 run_state_conflict`；无 checkpoint `409 checkpoint_not_found`）；可选 `{budget?}` 新预算窗口（默认服务端上限，只能 ≤ 上限）。从 MySQL 官方 checkpointer 加载 `thread_id=run_id` 最新 checkpoint，`paused_budget → planning`，**先创建新 BrowserContext 重新 observe** 再继续；累计 `usage` 保留，`window_usage` 重置；已创建 draft/approval 时幂等复用不重复创建；写 `run_resumed` 审计/resume step |
 
 ### approve 调 fixture 的结果处理
 
@@ -193,10 +207,91 @@ uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 - `tests/backend/test_api_unit.py` 用 SQLite + `FakeFixtureClient`（测试侧用 `fixture.security.verify_token` 校验 backend token）+ `InMemoryRateLimiter` 覆盖 happy/reject/price_changed/timeout reconcile/timeout not found/transport unreachable/duplicate approve/expired/roles/rate limit/healthz/无 PII 与 token 落库；并覆盖 Finding 1：fixture 调 `create_order` 抛未预期异常（提交前崩溃 → 对账 404 → 同 jti 重签提交成功且只有 1 单/无重复审计；提交后崩溃 → 对账查到订单 → `order_reconciled`+`replayed=true`；崩溃后重提遇 price_changed→`stale`；崩溃后审批过期→failed+`409 approval_expired` 不提交；恢复对账不可达→保持状态+503）、fixture 4xx 失败→approval `failed` 且再次 approve 返回 `409 approval_failed`。
 - `tests/backend/test_mysql_integration.py`（`@pytest.mark.mysql`）用真实 MySQL 8.4（`TEST_DATABASE_URL`，独立测试库）+ 真实 fixture 应用（默认隔离临时 SQLite；可设 `TEST_FIXTURE_DATABASE_URL` 用独立 MySQL schema，避免与 backend 共用 schema）+ 真实 Redis（`TEST_REDIS_URL` 可选；未设置时用 in-memory limiter）。覆盖 Alembic 迁移/表结构、happy/reject/price_changed chaos/submit_timeout_after_commit 对账/提交前崩溃后重放恢复（同 jti 重签被真实 fixture 接受、1 单、无重复审计）/重复与并发 approve（两请求均返回 200 `awaiting_payment`+同一订单；fixture 1 单；`approval_approved` 1 次；`order_submitted<=1`；`order_verified+order_reconciled==1`）/角色错误/过期/审计链/PII/token 扫描、真实 Redis 限流与 `/healthz`。fixture 测试仍使用 `TEST_DATABASE_URL` 的 `fixture_*` 表（与 backend 表按顺序运行、互不 drop）；backend e2e 的 fixture 实例运行在隔离 DB/文件，不共享 backend schema。
 
+## M2a Agent Runtime 核心
+
+### Graph 与状态机
+
+- `backend/agent/runtime.py` 用 LangGraph `StateGraph` 定义 7 个节点：`observe → plan → validate → act → verify → recover → finish`，条件边绑定 `max_steps`/恢复次数（`MAX_RECOVERY_ATTEMPTS=2`），无无限循环。
+- `observe`：每次执行（含 resume）通过 `PlaywrightBrowserSessionFactory` 创建全新独立 `BrowserContext`，用真实 `browser_observe` + `browser_extract` 工具观察 `/{northshop,starmall}?q=手机`，产出带 `source_url/observed_at/snapshot_id/untrusted` 的候选报价与 `observation_hash`；页面不可达/解析失败进入 recover，不伪造候选；观察结束后始终关闭 context。
+- `plan`：调用 `ModelProvider`（默认 DeepSeek，或注入 `ScriptedModelProvider`），prompt 将页面/商品/工具内容标记为 `UNTRUSTED DATA` 并要求严格 JSON 提案 `merchant_id/sku/qty/rationale`；不发送 shipping/invoice PII、不发送密钥/审批 token；工具列表过滤 `submit_order`（`tool_choice="none"` + `response_format={"type":"json_object"}`）；记录模型名/thinking/延迟/重试/usage 到 step 与 run usage。
+- `validate`：确定性 `PolicyEngine.validate_proposal` 复核提案与观测报价；拒绝原因写 step/审计 `policy_rejected`，带反馈进入 recover 重规划（受恢复次数/预算约束）。
+- `act`：仅在提案通过 policy 后调用 `LocalToolSource` 的 `create_draft`（`POST /api/drafts`），随后持久化 run/draft/pending Approval（`action=submit_order`、`payload_hash/quote_version/amount_cents/expires_at`）与 `draft_created`/`approval_requested` 审计/step；状态机 `planning → awaiting_user_confirmation`（M2 headless 自动确认，无交互确认端点；文档明确此语义）。
+- `verify`：只读调用 `get_draft`（`GET /api/drafts/{id}`）校验 `draft_id/idempotency_key/payload_hash/quote_version/expected_total` 与落库快照/审批一致；不一致进入 recover/failed，且**不进入 `awaiting_approval`**，pending approval 在失败时标记 `failed`（manager approve/reject 返回 `409 approval_failed`）；一致后由 `finish` 自动完成 `awaiting_user_confirmation → awaiting_approval`。
+- `recover`：有限恢复模型错误/结构化解析失败/浏览器或工具临时错误/策略拒绝重规划/草稿校验失败；超出上限或致命错误（缺 key/鉴权/参数错误）→ `failed`；预算耗尽 → `paused_budget`（安全点、无草稿/审批/订单），创建草稿后不再因预算暂停。
+- `finish`：写最终 step/审计/usage/stop_reason；`awaiting_approval` 返回 `approval_id`，不包装 `completed`、不执行订单提交。运行产生的 pending approval 完全复用 M1 `POST /api/approvals/{id}/approve|reject`（一次性 token/提交/验证/对账/审计不变）。
+
+### 预算与 usage
+
+- 每窗口限制：`max_steps`（graph 节点/动作）、`max_tool_calls`（每次 ToolExecutor 调用前检查）、`max_tokens`（provider usage 累计达到/超过后下一安全点暂停）、`max_seconds`（单调时钟，含模型/浏览器/工具耗时）、`max_cost_cny`（`0` 关闭；启用后按估算成本检查）。
+- 请求 `budget` 只能下调服务端 `Settings` 上限；`act` 前为 `act+verify+finish` 预留步数/工具调用，保证不会创建草稿/审批后再暂停；超限落 `task_state=paused_budget`、`run_status=paused`、`stop_reason=budget_exhausted`、`budget_pause_reason` 并在安全点写 checkpoint。
+- `usage` 为跨 resume 累计值，`window_usage` 为当前预算窗口值；resume 保留累计 usage、重置窗口 usage 与窗口单调时钟起点。`estimated_cost_cny` 仅在配置了 token 单价时计算，否则为 `null`（不伪造）。`MAX_COST_CNY_PER_RUN=0` 默认不启用成本上限。
+
+### Checkpoint 与 Resume
+
+- 生产/MySQL 路径使用官方 `langgraph-checkpoint-mysql` 的同步 `PyMySQLSaver`（包未安装 `aiomysql`，故采用官方同步 saver 以匹配同步 FastAPI/测试）；`create_app` 启动时对同库不同表执行幂等 `.setup()`（`checkpoint_migrations/checkpoints/checkpoint_blobs/checkpoint_writes`），每步 `durability="sync"` 持久化，`thread_id=run_id`。
+- SQLite 单测使用 `InMemorySaver`（仅纯单元测试），不用于 MySQL 集成/生产路径；跨 app 实例 resume 通过 MySQL checkpoint 验证。
+- Checkpoint state 包含恢复所需的预算累计、提案、观测/来源摘要、拒绝原因、draft/approval 幂等标志与运行输入 `shipping/invoice`。**PII 说明**：MVP/demo/fixture 数据均为合成演示数据；checkpoint 表可能包含合成收货/发票输入，未写入 steps/audit/日志/事件/报告；生产使用必须加密/最小化并制定保留策略。Checkpoint 不写审批 token/API key。
+- 幂等：`act` 在调用 `create_draft` 前检查已有 Approval/草稿标志；resume 时复用已有草稿/审批，不重复创建 fixture draft 或 approvals 行。
+
+### 确定性 PolicyEngine v1
+
+- 规则文件：`backend/agent/policies/policy_v1.json`（与 `fixture/data/policy_v1.json` 完全一致，由单测对比）：`budget_limit_cny=4000.00`、`brand_whitelist=[Aurora,Nova,Lumen,Kestrel]`、`warranty_min_months=12`、`max_quantity_per_order=1`、`default_quantity=1`、`approval_required_for_all_irreversible=true`、`approval_threshold_cny=0.00`；`policy_version=v1` 写入 run。
+- `evaluate_offer` 使用 `Decimal`/两位小数字符串比较（无 float 比价），检查预算/品牌白名单/保修/库存/数量；seed v1 合规集合 `NS-A1`、`NS-L5`、`SM-L7`，拒绝 `NS-F8`（缺货）/超预算/非白名单/短保修/qty!=1。
+- `validate_proposal` 要求提案匹配观测候选且通过 `evaluate_offer`；`validate_tool_call` 拒绝未知工具与越权 URL（exact origin 白名单，拒绝 `file:/data:/javascript:`/未知域名/带凭据 URL），`reversible_write`（`create_draft`）需运行时已通过策略校验，`irreversible_write`（`submit_order`）在 agent/runtime 阶段一律拒绝（仅审批后 Tool Gateway 路径可执行；M1 `service.approve` 仍直接走 fixture 提交）。LLM 工具列表不暴露 `submit_order`；`submit_order` 本地 handler 也只返回 `approval_required` 不调 fixture。
+- 副作用元数据：`reversibility: read_only|reversible_write|irreversible_write` × `idempotent`，`PolicyEngine.side_effect_policy` 映射契约 §8.1 审批/重试策略；`submit_order` 标记 `irreversible_write` + `approval_required=True`，不自动重试。
+
+### 工具、注册表与真实 Playwright 浏览器边界
+
+- `backend/integrations/tools.py`：`ToolSpec`（name/description/input_schema/reversibility/idempotent/source/transport/permissions/approval_required）、`ToolResult`（ok/data/error）、`ToolSource` Protocol、`ToolRegistry`（register 拒绝重名/非法 source/工具名冲突；`list_tools`/`call` 路由；`list_model_tools` 过滤不可逆工具）、`LocalToolSource`；`FakeRemoteToolSource` 契约测试位于 `tests/backend/test_tools_registry.py`。`backend/agent/tools.py` 提供 `ToolExecutor`（调用前过 PolicyEngine，错误结构化）与业务工具 `get_draft/get_order/create_draft/submit_order(metadata only)`。
+- 浏览器工具（`backend/agent/browser.py`）：每个 session 独立 `BrowserContext`，Playwright 操作固定在专用线程，结束关闭；route 拦截非 exact origin 请求与禁用协议；`browser_observe` 返回 `url/title/snapshot_id/version/text_summary/refs/untrusted`，ref 绑定当前 snapshot（跨 snapshot 引用返回 `stale_ref`，未知 `invalid_ref`）；`browser_act` 仅允许 click/fill，点击前检查/阻止 `checkout-submit`/`/api/orders`（`approval_required`）、`target=_blank`/新页/弹窗（`popup_blocked`）、`download`（`download_blocked`）与非白名单 href；`browser_extract` 从 fixture 搜索/详情页提取完整结构化商品字段（缺失/解析失败 `extract_failed`/`unsupported_page`，不伪造）；`browser_wait` 有界 `timeout_ms`（上限 5000ms）；`browser_verify` 只读 URL/title/data-testid 文本/存在性校验返回 `{verified, evidence}`。浏览器工具永远不提交订单，审批 token 不注入页面/LLM。
+- 实时 fixture 测试用真实 Chromium：`uv run playwright install chromium`（CI 用 `uv run playwright install --with-deps chromium`）；测试标记 `browser`（默认 `pytest -m "not mysql"` 会运行）。
+
+### 模型层（`backend/model/`）
+
+- `ModelProvider` 协议 + `DeepSeekProvider`：httpx 直连 `{base_url}/chat/completions`，`model=deepseek-flash`，支持 `response_format={"type":"json_object"}`、`tools` 函数 schema、`tool_calls` 解析与 `usage`。thinking 通过 `{"thinking":{"type":"disabled"}}` 关闭（实测 disabled 无 `reasoning_content`，enabled 返回 `reasoning_content`）；默认 base URL `https://api.deepseek.com` 可直接请求 `/chat/completions`。
+- 严格 Pydantic 解析提案；解析失败/工具参数非法/模型错误均结构化返回并进入有限 recover。仅只读模型调用对超时/连接/429/5xx 做有限重试（指数短退避，受 `DEEPSEEK_MAX_RETRIES` 限制），4xx 鉴权/参数错误不重试；缺 key 返回 `model_not_configured` 不联网。API key 仅在内存与 `Authorization` 头中使用，`repr/str/日志/异常/step/审计/报告` 均不包含。
+- 测试/CI 注入离线 `ScriptedModelProvider`（`backend/model/fake.py`，无网络），可脚本化提案、错误、usage/cost 与工具调用；`create_app(..., model_provider=...)` 可注入。真实探针：`uv run python scripts/real_model_probe.py`（手动、不进 CI，只打印脱敏元数据）。
+
+### AutomationEventSink（ADR 0004）
+
+- `backend/integrations/events.py`：`AutomationEvent`（`event_id/type/occurred_at/run_id/payload`，type 仅允许 `run.started/run.completed/run.failed/approval.required/approval.resolved/eval.completed`，payload schema 拒绝密钥/token/PII 键） + `NullEventSink`（默认 `AUTOMATION_EVENT_SINK=null`） + `JsonlEventSink`（追加写、自动建目录、失败只 warning 不影响业务）。
+- Runtime 发 `run.started`、`approval.required`（finish awaiting_approval）、`run.failed`；现有 approve/reject 成功路径发 `approval.resolved`；事件 payload 只含 ID/摘要/usage 计数，不含 token/密钥/完整 PII。`eval/report.json` 稳定 schema 未改动。
+
+## 测试（M2a 更新）
+
+```bash
+uv sync --all-extras
+uv run playwright install chromium   # 本地 Windows；CI --with-deps chromium
+
+uv run ruff check backend/ fixture/ eval/ tests/
+uv run mypy backend/ fixture/ eval/ tests/
+uv run pytest -m "not mysql" -q                    # 含 unit + 真实 Chromium browser marker
+uv run pytest -m "not mysql and not browser" -q    # 可选：跳过浏览器的快速单测
+
+# 真实 MySQL 8.4 + Redis 7 + fixture（mysql marker，含 runtime/checkpoint/浏览器集成）
+TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" \
+TEST_REDIS_URL="redis://127.0.0.1:6379/0" \
+TEST_FIXTURE_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_fixture_eval?charset=utf8mb4" \
+uv run pytest -m mysql -q
+
+# 真实 DeepSeek 手动探针（不进 CI；读取 .env，只输出脱敏元数据）
+uv run python scripts/real_model_probe.py
+
+# Eval CI（M1b2 5/5 兼容）
+uv run python -m eval.run_eval --mode ci --repeat 1
+```
+
+- M2a 新增测试：`tests/backend/test_policy.py`、`test_tools_registry.py`、`test_model_provider.py`、`test_automation_events.py`、`test_browser_tools.py`（`browser` marker，真实 Chromium + fixture 页面）、`test_agent_runtime_unit.py`（fake model + fake browser/business + InMemorySaver，覆盖 happy/approve/reject、policy 拒绝恢复上限、解析错误恢复、临时工具错误、预算 steps/tool_calls/tokens/seconds/cost 暂停与 resume 重新 observe、verify 不一致、fixture/key 错误、角色/预算/冲突/事件/PII/密钥扫描）、`test_agent_runtime_mysql.py`（`mysql` marker，真实 MySQL 8.4 `.setup()`、checkpoint 跨 app 实例 resume、真实 Chromium 重新 observe、无重复 draft/approval、M1 approve 1 单/reject 0 单、双审计链 valid、角色/预算/冲突/fixture 不可用结构化失败）。原有 M1 测试与 eval 5/5 保持通过。
+
 ## 限制与后续
 
 - Demo 会话是固定 `X-Demo-User`（`employee`/`manager`/`finance`），不是真实认证/RBAC；生产需替换。
-- M1b1 无真实 LLM/多步 loop/PolicyEngine/RAG/Playwright/MCP/n8n/React；M1b2 已交付 `eval/` 骨架、5 条初始场景与 CI 集成（非真实 LLM/浏览器），真实模型/loop/PolicyEngine/RAG/React 留待 M2/M3+。
+- M2a 只到 `awaiting_approval`；审批仍复用 M1 headless approve/reject（M3 再替换为 LangGraph `interrupt()` + 审批卡 + 审批后复检/对账入图）；无交互确认端点（M2 headless 自动确认在 `act` 持久化后、`verify` 一致后由 `finish` 完成 `awaiting_user_confirmation → awaiting_approval`）。
+- M2a 未交付 M2b 的 5 条新 eval 场景（真实浏览器 + fake/scripted LLM + MySQL/Redis）、`eval/gate.yaml` 冻结、`--mode real`/真实 DeepSeek 完成采购验收入口、30 条中的第 10 条等；`backend/rag/`、`backend/gateway/`、`backend/integrations` MCP/n8n 实现均未引入。
+- Docker backend 镜像仅安装 Python 包，**未安装 Chromium browser binary**；在容器内运行 `/api/agent/runs` 的浏览器工具需后续构建步骤安装浏览器（M2b/M6 或单独说明）。Docker Compose 现有 M1 fixture/backend/MySQL/Redis 构建与启动保持健康。
+- 机器人/模型成本估算仅在配置单价时输出；默认 `estimated_cost_cny=null`。`MAX_COST_CNY_PER_RUN=0` 默认不启用成本上限。
+- `runtime` checkpoint 表包含合成演示输入（shipping/invoice）；仅合成演示数据，生产需加密/保留策略与脱敏迁移。
+- 旧 M1b1 限制保留：涨价后停在 `awaiting_user_confirmation`（approval `stale`），无同 run 重新确认/新审批端点；传输超时/504 对账恢复路径保持原 M1 语义。
 - 涨价后仅停在 `awaiting_user_confirmation`（approval `stale`）；M1b1 未提供“同 run 重新确认并发起新审批”的端点，需要新建 run；`rejected → planning` 替代方案也不自动执行。
 - 传输超时/504 对账：查到订单 → `awaiting_payment`；查不到 → `failed` + approval `failed` + 人工接管（本请求不自动重提；`failed` 后需新建 run）；对账时 fixture 不可达 → 保持 `reconciling` 并返回 503；之后可再次 `approve` 触发只读对账恢复（M1b1 无后台自动重试/人工对账独立端点，需后续 M2/M3 恢复流程补全）。
 - 进程若在 `approve` 提交 `approved`+`executing` 后、fixture 调用/验证期间崩溃，DB 中无 token 明文（仅 `jti`）；恢复依赖再次 `POST /api/approvals/{id}/approve` 的对账/同 jti 重签逻辑（见上）。同一时刻并发 approve 时，非首个请求可能先完成 `order_reconciled` 而首个请求随后返回当前状态（`replayed=true`），以最终 `GET /api/runs/{id}` 与 fixture 审计为准。

@@ -18,6 +18,8 @@ jobs:
           enable-cache: true
       - name: Sync dependencies
         run: uv sync --all-extras
+      - name: Install Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
       - name: Ruff
         run: uv run ruff check backend/ fixture/ eval/ tests/
       - name: Mypy
@@ -34,6 +36,8 @@ jobs:
           enable-cache: true
       - name: Sync dependencies
         run: uv sync --all-extras
+      - name: Install Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
       - name: Backend Ruff
         run: uv run ruff check backend/ tests/backend/
       - name: Backend Mypy
@@ -77,6 +81,8 @@ jobs:
           enable-cache: true
       - name: Sync dependencies
         run: uv sync --all-extras
+      - name: Install Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
       - name: Pytest MySQL integration
         run: uv run pytest -m mysql -q
 
