@@ -57,9 +57,15 @@ procurepilot/
 uv sync --all-extras
 
 # 本地门禁
-uv run pytest tests/ -q
+uv run pytest -m "not mysql" -q
 uv run ruff check backend/ fixture/ eval/ tests/
-uv run mypy backend/
+uv run mypy backend/ fixture/ tests/
+# MySQL 8.4 (+ 可选真实 Redis)：TEST_DATABASE_URL 指向一次性测试库
+TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" \
+TEST_REDIS_URL="redis://127.0.0.1:6379/0" uv run pytest -m mysql -q
+
+# 后端迁移
+uv run alembic upgrade head
 
 # 评测（CI 集成：真实 headless Chromium + 本地 fixture + fake LLM，无外网/无密钥）
 uv run python -m eval.run_eval --mode ci
