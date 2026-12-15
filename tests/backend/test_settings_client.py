@@ -159,27 +159,30 @@ def test_in_memory_rate_limiter_allows_then_blocks_and_expires() -> None:
 
 
 class _FakeRedis:
+    """Models the Lua script's atomic INCR + TTL repair semantics."""
+
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
         self.counts: dict[str, int] = {}
         self.expires: dict[str, int] = {}
+        self.eval_calls = 0
+        self.last_script = ""
 
-    def incr(self, key: str) -> int:
+    def eval(self, script: str, numkeys: int, *keys_and_args: object) -> list[int]:
         if self.fail:
             raise redis_package.ConnectionError("redis down")
-        self.counts[key] = self.counts.get(key, 0) + 1
-        return self.counts[key]
-
-    def expire(self, key: str, seconds: int) -> bool:
-        if self.fail:
-            raise redis_package.ConnectionError("redis down")
-        self.expires[key] = seconds
-        return True
-
-    def ttl(self, key: str) -> int:
-        if self.fail:
-            raise redis_package.ConnectionError("redis down")
-        return self.expires.get(key, -1)
+        assert numkeys == 1
+        key = str(keys_and_args[0])
+        window = int(str(keys_and_args[1]))
+        self.eval_calls += 1
+        self.last_script = script
+        count = self.counts.get(key, 0) + 1
+        self.counts[key] = count
+        ttl = self.expires.get(key, -1)
+        if count == 1 or ttl < 0:
+            self.expires[key] = window
+            ttl = window
+        return [count, ttl]
 
     def ping(self) -> bool:
         if self.fail:
@@ -190,7 +193,7 @@ class _FakeRedis:
         return None
 
 
-def test_redis_rate_limiter_uses_incr_and_expire_and_fails_open() -> None:
+def test_redis_rate_limiter_lua_is_atomic_repairs_ttl_and_fails_open() -> None:
     fake = _FakeRedis()
     limiter = RedisRateLimiter(
         "redis://unused:6379/0",
@@ -207,7 +210,24 @@ def test_redis_rate_limiter_uses_incr_and_expire_and_fails_open() -> None:
     key = "procurepilot:test:create_run:employee"
     assert fake.counts[key] == 2
     assert fake.expires[key] == 30
+    assert "INCR" in fake.last_script
+    assert "EXPIRE" in fake.last_script
+    assert fake.eval_calls == 2
     assert limiter.ping() is True
+
+    # An existing key without TTL (e.g. crash between legacy INCR/EXPIRE) gets repaired.
+    orphan_key = "procurepilot:test:create_run:orphan"
+    fake.counts[orphan_key] = 4
+    repaired = limiter.hit("create_run", "orphan", limit=5)
+    assert repaired.allowed is True
+    assert repaired.retry_after_seconds == 0
+    assert fake.expires[orphan_key] == 30
+
+    # Existing positive TTL is preserved rather than reset on every hit.
+    fake.expires[key] = 7
+    third = limiter.hit("create_run", "employee", limit=5)
+    assert third.allowed is True
+    assert fake.expires[key] == 7
 
     failing = RedisRateLimiter(
         "redis://unused:6379/0",
@@ -217,6 +237,8 @@ def test_redis_rate_limiter_uses_incr_and_expire_and_fails_open() -> None:
     result = failing.hit("create_run", "employee", limit=1)
     assert result.allowed is True
     assert result.degraded is True
+    assert result.remaining == 1
+    assert result.retry_after_seconds == 0
     assert failing.ping() is False
     limiter.close()
     failing.close()

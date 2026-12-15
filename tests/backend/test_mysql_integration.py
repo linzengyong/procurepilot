@@ -825,14 +825,26 @@ def test_mysql_real_redis_rate_limit_and_healthz(
 
     prefix = f"procurepilot:test:{uuid.uuid4().hex}"
     limiter = RedisRateLimiter(redis_url, window_seconds=30, key_prefix=prefix)
+    redis_check = redis_package.Redis.from_url(redis_url, decode_responses=True)
     try:
         first = limiter.hit("create_run", "employee", limit=1)
         second = limiter.hit("create_run", "employee", limit=1)
         assert first.allowed is True
         assert second.allowed is False
         assert second.retry_after_seconds >= 1
+        key = f"{prefix}:create_run:employee"
+        ttl = redis_check.ttl(key)
+        assert 0 < ttl <= 30
+        # A pre-existing key without TTL is repaired atomically by the Lua script.
+        orphan_key = f"{prefix}:create_run:orphan"
+        redis_check.set(orphan_key, 4)
+        orphan = limiter.hit("create_run", "orphan", limit=5)
+        assert orphan.allowed is True
+        orphan_ttl = redis_check.ttl(orphan_key)
+        assert 0 < orphan_ttl <= 30
         assert limiter.ping() is True
     finally:
+        redis_check.close()
         limiter.close()
         _flush_rate_keys(redis_url, prefix=prefix)
 

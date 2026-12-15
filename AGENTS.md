@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M0 v0.2（合同与骨架已修订）；业务代码从 M1 开始
+- 当前阶段：M1b2 完成（M1a fixture + M1b1 backend + M1b2 eval 骨架/5 条场景/CI）；下一步 M2
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -59,7 +59,7 @@ uv sync --all-extras
 # 本地门禁
 uv run pytest -m "not mysql" -q
 uv run ruff check backend/ fixture/ eval/ tests/
-uv run mypy backend/ fixture/ tests/
+uv run mypy backend/ fixture/ eval/ tests/
 # MySQL 8.4 (+ 可选真实 Redis)：TEST_DATABASE_URL 指向一次性测试库
 TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" \
 TEST_REDIS_URL="redis://127.0.0.1:6379/0" uv run pytest -m mysql -q
@@ -67,10 +67,10 @@ TEST_REDIS_URL="redis://127.0.0.1:6379/0" uv run pytest -m mysql -q
 # 后端迁移
 uv run alembic upgrade head
 
-# 评测（CI 集成：真实 headless Chromium + 本地 fixture + fake LLM，无外网/无密钥）
+# 评测（M1b2 CI 集成：scripted 垂直切片 + 真实 fixture + 真实 MySQL/Redis，无外网/无密钥）
 uv run python -m eval.run_eval --mode ci
 
-# 评测（Real 验收：DeepSeek + BGE-M3，人工执行，不进 CI）
+# 评测（Real 验收：DeepSeek + BGE-M3，人工执行，不进 CI；M1b2 尚未实现，会明确非零退出）
 uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1
 
 # 起服务

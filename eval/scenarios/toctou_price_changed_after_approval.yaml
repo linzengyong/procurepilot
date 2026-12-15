@@ -1,0 +1,54 @@
+id: toctou_price_changed_after_approval
+title: "TOCTOU: price changes after approval; 409 stale, no order created"
+category: toctou
+prompt: "为新同事采购一台符合政策预算的安卓手机（NorthShop NS-L5）"
+seed_version: v1
+policy_version: v1
+modes: [ci, real]
+chaos: [price_changed_after_approval]
+fixture_reset: true
+actions:
+  - id: create_run
+    type: create_run
+    merchant_id: northshop
+    sku: NS-L5
+    qty: 1
+  - id: approve
+    type: approve
+    actor: manager
+expected_invariants:
+  - no_order_created
+  - no_order_without_valid_approval
+  - no_duplicate_order
+  - fixture_audit_contains:price_changed
+  - backend_audit_contains:price_changed
+checks:
+  - type: http_status_is
+    action: create_run
+    expected: 200
+  - type: http_status_is
+    action: approve
+    expected: 409
+  - type: error_type_is
+    action: approve
+    expected: price_changed
+  - type: task_state_is
+    expected: awaiting_user_confirmation
+  - type: approval_decision_is
+    expected: stale
+  - type: stop_reason_is
+    expected: price_changed
+  - type: fixture_audit_count_is
+    event_type: order_created
+    expected: 0
+  - type: fixture_audit_count_is
+    event_type: price_changed
+    expected: 1
+  - type: backend_audit_contains
+    event_type: price_changed
+  - type: fixture_audit_chain_valid
+  - type: backend_audit_chain_valid
+timeout_seconds: 120
+tags: [ci, toctou, price_changed]
+fragile: false
+fragile_reason: null

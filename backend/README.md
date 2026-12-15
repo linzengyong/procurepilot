@@ -1,8 +1,8 @@
-# ProcurePilot Backend (M1b1)
+# ProcurePilot Backend (M1b1 + M1b2)
 
-FastAPI 后端最小核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。
+FastAPI 后端最小核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。M1b2 增补 Redis Lua 原子限流（Finding 2）与 eval CI 集成 runner（见 [eval/README.md](../eval/README.md)、[M1b2 评测摘要](../docs/eval/m1b2-ci-summary.md)）。
 
-明确不在 M1b1 范围：真实 DeepSeek/LLM、Playwright、MCP/n8n、RAG、Model Gateway、React、eval 5 条场景（M1b2/M2 及以后）。`backend/model/` 仅占位。
+明确不在 M1b1/M1b2 范围：真实 DeepSeek/LLM、Playwright、MCP/n8n、RAG、Model Gateway、React、eval `--mode real`（M2/M3/M6 及以后）。`backend/model/` 仅占位。
 
 ## 目录
 
@@ -138,6 +138,13 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 - **与 ADR 0003 表格的偏差说明**：ADR 0003 的 `executing` 允许下一步未列出 `awaiting_user_confirmation`，但 `docs/design/security-contract.md` §3/§8 要求审批后价格/报价变化时“回到 `awaiting_user_confirmation`/待审批”，任务卡 §3.5 也指定 `awaiting_user_confirmation`。因此允许 `executing → awaiting_user_confirmation` 且额外要求 `quote_revalidation_failed=True`（仅 `price_changed`/`quote_version_mismatch` 路径使用）；`approved` 重放在 `reconciling` 状态同 key 重提后若遇涨价/版本变化，同理允许 `reconciling → awaiting_user_confirmation` 且要求 `quote_revalidation_failed=True`。其余 ADR 硬不变量（`unknown` 不可直接回 `executing`、`rejected` 不可到 `awaiting_payment`/`completed`、`awaiting_approval→executing` 仅审批通过、`awaiting_payment→completed` 仅外部确认、终态不可迁移）全部保留并测试。
 - 脚本化 Agent 的所有状态变化都经 `validate_transition`；拒绝/涨价/超时路径不直接写字段绕过。
 
+## Redis 限流（Finding 2 修复：原子 Lua）
+
+`backend/app/redis_client.py` 的 `RedisRateLimiter.hit()` 通过单个 Redis Lua 脚本原子执行 `INCR` + 确保 TTL（`count == 1` 或 `TTL < 0` 时 `EXPIRE key window`）并返回 `(count, ttl)`，避免 `INCR` 成功后 `EXPIRE` 失败/进程崩溃留下永不过期的限流键。`RateLimitResult` 语义、Redis 不可用 fail-open（warning 日志、`degraded=true`）与 `ping/close` 保持不变；`/healthz` 仍报告 Redis 状态。限流仍不是安全边界（幂等/审批/条件提交由 MySQL + fixture 强制）。
+
+- 单测：`tests/backend/test_settings_client.py` 用建模 Lua 交互的 fake 覆盖 TTL 设置、已有键缺 TTL 时补设、TTL 不重置与 fail-open。
+- 真实 Redis 集成：`tests/backend/test_mysql_integration.py` 校验 `0 < ttl <= window`、缺 TTL 键被修复以及真实 `/api/runs` 限流 429。
+
 ## 审批 token（与 fixture 完全兼容）
 
 - 格式：`base64url(canonical_json(claims)) + "." + base64url(hmac_sha256(secret, payload_b64))`，两段无 padding；签名输入是 payload 段 ASCII 字符串（不是原始 JSON）；`secret = APPROVAL_SIGNING_SECRET = fixture FIXTURE_APPROVAL_SECRET`。
@@ -167,14 +174,17 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 
 ```bash
 # 静态检查 + 单元（无 MySQL/Redis 必需）
-uv run ruff check backend/ fixture/ tests/
-uv run mypy backend/ fixture/ tests/
+uv run ruff check backend/ fixture/ eval/ tests/
+uv run mypy backend/ fixture/ eval/ tests/
 uv run pytest -m "not mysql" -q
 
 # MySQL 8.4 集成（+ 真实 Redis；会 drop/create 测试表，勿指向开发库）
 TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/procurepilot_test?charset=utf8mb4" \
 TEST_REDIS_URL="redis://127.0.0.1:6379/0" \
 uv run pytest -m mysql -q
+
+# Eval CI 集成（真实 MySQL/Redis + 真实 fixture 应用；详见 eval/README.md）
+uv run python -m eval.run_eval --mode ci --repeat 1
 
 # secret scan
 uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
@@ -186,9 +196,9 @@ uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 ## 限制与后续
 
 - Demo 会话是固定 `X-Demo-User`（`employee`/`manager`/`finance`），不是真实认证/RBAC；生产需替换。
-- M1b1 无真实 LLM/多步 loop/PolicyEngine/RAG/Playwright/MCP/n8n/React/eval 5 条场景（M1b2/M2/M3+）。
+- M1b1 无真实 LLM/多步 loop/PolicyEngine/RAG/Playwright/MCP/n8n/React；M1b2 已交付 `eval/` 骨架、5 条初始场景与 CI 集成（非真实 LLM/浏览器），真实模型/loop/PolicyEngine/RAG/React 留待 M2/M3+。
 - 涨价后仅停在 `awaiting_user_confirmation`（approval `stale`）；M1b1 未提供“同 run 重新确认并发起新审批”的端点，需要新建 run；`rejected → planning` 替代方案也不自动执行。
 - 传输超时/504 对账：查到订单 → `awaiting_payment`；查不到 → `failed` + approval `failed` + 人工接管（本请求不自动重提；`failed` 后需新建 run）；对账时 fixture 不可达 → 保持 `reconciling` 并返回 503；之后可再次 `approve` 触发只读对账恢复（M1b1 无后台自动重试/人工对账独立端点，需后续 M2/M3 恢复流程补全）。
 - 进程若在 `approve` 提交 `approved`+`executing` 后、fixture 调用/验证期间崩溃，DB 中无 token 明文（仅 `jti`）；恢复依赖再次 `POST /api/approvals/{id}/approve` 的对账/同 jti 重签逻辑（见上）。同一时刻并发 approve 时，非首个请求可能先完成 `order_reconciled` 而首个请求随后返回当前状态（`replayed=true`），以最终 `GET /api/runs/{id}` 与 fixture 审计为准。
-- Redis 限流 fail-open（Redis 不可用不阻塞业务，但 `/healthz` 报 degraded）；限流不是安全边界，幂等/审批/条件提交由 MySQL + fixture 强制。
+- Redis 限流 fail-open（Redis 不可用不阻塞业务，但 `/healthz` 报 degraded）；Lua 原子 `INCR`+TTL 修复见上；限流不是安全边界，幂等/审批/条件提交由 MySQL + fixture 强制。
 - 管理接口鉴权加固、fixture audit 鉴权等按任务卡留待 M1b2/后续。
