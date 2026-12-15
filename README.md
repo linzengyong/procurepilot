@@ -4,7 +4,7 @@
 
 ProcurePilot 是一个面向企业采购场景的有界浏览器 Agent 平台：它能在受控商城之间比价、按采购政策推荐商品、在人工确认与审批后提交订单，并在超时、重复提交、页面注入等异常下保证可恢复、可对账、可评估。
 
-> 状态：**M0（合同与仓库骨架）**。业务代码从 M1 开始；M0 只锁定目标、范围、验收和协作方式。
+> 状态：**M0 / M1a / M1b1 / M1b2 已完成**（合同与骨架、fixture 商城、后端核心与脚本化垂直切片、eval 场景骨架 + 5 条初始场景 + CI 集成 + Redis Lua 原子限流）。下一步：**M2**（多步 loop / PolicyEngine / 真实模型）。
 
 ---
 
@@ -67,6 +67,9 @@ ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判
 - [n8n DevOps 门禁 ADR](docs/adr/0002-n8n-devops-gate.md) —— n8n 是 Post-MVP 外部 advisory 门禁
 - [Fixture 安全契约](docs/design/security-contract.md) —— 幂等/审批 token/条件提交/对账/审计
 - [评测协议](docs/design/eval-protocol.md) —— 三层测试、30 条场景、pass^k、Gate 阈值
+- [Eval 使用说明](eval/README.md) —— 场景 schema、checks/invariants、runner CLI、报告格式、gate 草案
+- [M1b2 CI 评测摘要](docs/eval/m1b2-ci-summary.md) —— 5 条初始场景的真实运行结果与证据来源
+- [后端说明](backend/README.md) —— API/错误码/审计/Redis Lua 限流（Finding 2）
 - [AI-Native 开发方式](docs/ai-native.md) —— opencode 开发 + 人工审核的工作流
 - [n8n 门禁搭建说明](infra/n8n/README.md) —— Post-MVP 参考，导入、安全、license
 - [任务拆分 M0–M8](docs/tasks/M0-M8.md) —— 10 周交付与 Gate
