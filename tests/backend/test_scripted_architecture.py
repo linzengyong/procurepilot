@@ -76,27 +76,31 @@ def test_backend_does_not_import_fixture_eval_or_forbidden_runtime_packages() ->
         "openai",
         "anthropic",
         "langchain",
-        "langgraph",
-        "playwright",
         "mcp",
         "n8n",
         "chromadb",
         "sentence_transformers",
     }
+    approved_runtime_packages = {"langgraph", "playwright", "langchain_core"}
     violations: list[str] = []
     for path in _iter_backend_python_files():
+        relative = path.relative_to(BACKEND_ROOT).parts
+        layer = relative[0] if relative else ""
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
+            modules: list[str] = []
             if isinstance(node, ast.Import):
-                for alias in node.names:
-                    root = alias.name.split(".")[0]
-                    if root in forbidden_roots:
-                        violations.append(f"{path.relative_to(REPO_ROOT)} imports {alias.name}")
+                modules.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
-                root = node.module.split(".")[0]
+                modules.append(node.module)
+            for module in modules:
+                root = module.split(".")[0]
                 if root in forbidden_roots:
+                    violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+                elif root in approved_runtime_packages and layer not in {"agent", "model"}:
                     violations.append(
-                        f"{path.relative_to(REPO_ROOT)} imports from {node.module}"
+                        f"{path.relative_to(REPO_ROOT)} ({layer}) imports approved runtime "
+                        f"package {module} outside agent/model"
                     )
     assert violations == []
 
@@ -120,7 +124,9 @@ def test_backend_layering_app_does_not_import_from_agent_and_agent_does_not_impo
                         f"{path.relative_to(REPO_ROOT)} (agent) imports {module}"
                     )
                 if relative[0] == "model" and (
-                    module.startswith("backend.app") or module.startswith("backend.agent")
+                    module.startswith("backend.app")
+                    or module.startswith("backend.agent")
+                    or module.startswith("backend.integrations")
                 ):
                     violations.append(
                         f"{path.relative_to(REPO_ROOT)} (model) imports {module}"
@@ -128,8 +134,9 @@ def test_backend_layering_app_does_not_import_from_agent_and_agent_does_not_impo
     assert violations == []
 
 
-def test_backend_model_package_is_placeholder_only() -> None:
-    model_files = sorted((BACKEND_ROOT / "model").rglob("*.py"))
-    assert [path.name for path in model_files] == ["__init__.py"]
+def test_backend_model_package_replaced_placeholder_and_rag_gateway_absent() -> None:
+    model_files = {path.name for path in (BACKEND_ROOT / "model").rglob("*.py")}
+    assert {"__init__.py", "provider.py", "fake.py"} <= model_files
+    assert (BACKEND_ROOT / "agent" / "policies" / "policy_v1.json").is_file()
     assert not (BACKEND_ROOT / "rag").exists()
     assert not (BACKEND_ROOT / "gateway").exists()

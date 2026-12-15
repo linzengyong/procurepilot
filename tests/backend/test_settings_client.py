@@ -24,7 +24,8 @@ def _settings(tmp_path: Path, **overrides: Any) -> Settings:
         "approval_signing_secret": TEST_APPROVAL_KEY,
     }
     values.update(overrides)
-    return Settings(**values)
+    # Unit tests must be hermetic and never read a developer's local .env file.
+    return Settings(_env_file=None, **values)  # type: ignore[call-arg]
 
 
 def test_settings_missing_approval_secret_fails_closed(tmp_path: Path) -> None:

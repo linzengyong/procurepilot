@@ -66,6 +66,9 @@ class CrashOnceFixtureClient:
     def create_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.inner.create_draft(payload)
 
+    def get_draft(self, draft_id: str) -> dict[str, Any]:
+        return self.inner.get_draft(draft_id)
+
     def create_order(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.fail_next_create_order:
             self.fail_next_create_order = False
@@ -227,6 +230,9 @@ def _backend_settings(
         "rate_limit_window_seconds": 60,
         "rate_limit_create_run_max": 10000,
         "rate_limit_approval_max": 10000,
+        "deepseek_api_key": "",
+        "automation_event_sink": "null",
+        "automation_event_log": "data/automation/test-events.jsonl",
     }
     values.update(overrides)
     return Settings(**values)
