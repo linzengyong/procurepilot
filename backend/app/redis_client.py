@@ -12,6 +12,18 @@ import redis as redis_package
 
 logger = logging.getLogger("procurepilot.backend.redis")
 
+# Atomic fixed-window increment + TTL repair. Keeping INCR and EXPIRE in one
+# script prevents a crash between them from leaving a key without expiry.
+_RATE_LIMIT_LUA = """
+local current = redis.call('INCR', KEYS[1])
+local ttl = redis.call('TTL', KEYS[1])
+if current == 1 or ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {current, ttl}
+"""
+
 
 @dataclass(frozen=True)
 class RateLimitResult:
@@ -31,10 +43,12 @@ class RateLimiter(Protocol):
 
 
 class RedisRateLimiter:
-    """Simple fixed-window limiter backed by Redis INCR + EXPIRE.
+    """Fixed-window limiter backed by a single atomic Redis Lua script.
 
-    Redis is deliberately only a throttling aid: if Redis is unavailable the
-    limiter fails open (logs a warning) so correctness never depends on Redis.
+    The script performs INCR and ensures the key has a TTL (EXPIRE) atomically,
+    returning the count and TTL. Redis is deliberately only a throttling aid:
+    if Redis is unavailable the limiter fails open (logs a warning) so
+    correctness never depends on Redis.
     """
 
     def __init__(
@@ -64,11 +78,10 @@ class RedisRateLimiter:
     def hit(self, scope: str, identity: str, *, limit: int) -> RateLimitResult:
         key = self._key(scope, identity)
         try:
-            count = int(self._client.incr(key))
-            if count == 1:
-                self._client.expire(key, self.window_seconds)
-            ttl_raw = self._client.ttl(key)
-            ttl = int(ttl_raw) if isinstance(ttl_raw, int) and ttl_raw > 0 else self.window_seconds
+            raw = self._client.eval(_RATE_LIMIT_LUA, 1, key, self.window_seconds)
+            count = int(raw[0])
+            ttl_raw = int(raw[1])
+            ttl = ttl_raw if ttl_raw > 0 else self.window_seconds
             allowed = count <= limit
             return RateLimitResult(
                 allowed=allowed,
@@ -77,7 +90,7 @@ class RedisRateLimiter:
                 retry_after_seconds=max(1, ttl) if not allowed else 0,
                 degraded=False,
             )
-        except redis_package.RedisError:
+        except (redis_package.RedisError, TypeError, ValueError, IndexError):
             logger.warning(
                 "redis rate limiter unavailable; allowing request (fail-open)",
                 extra={"redis_degraded": True, "rate_limit_scope": scope},
