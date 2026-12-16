@@ -1,8 +1,8 @@
-# Frontend（M5b/M5c 真实链路 · 实时工作台）
+# Frontend（M5b/M5c/M6a 真实链路 · 实时工作台）
 
 React 19.3.1 + Vite 7.3.8 + TypeScript 5.9.3（strict）+ Ant Design 6.7.4 / Ant Design X 2.10.0 + React Flow（`@xyflow/react` 13.1.0）单页工作台。
 
-> **当前状态：M5b/M5c 已接入真实后端 API 与 SSE。** 已移除 M5a 全部静态预览数据、预览模式与“界面预览/未连接后端/预览响应/M5b 接入”文案；创建任务、步骤流、审批卡、结果卡、审计状态、最近运行、刷新恢复、政策问答与评测摘要（26 场景/13 RAG）均来自同源 `/api/...`。Vite dev proxy 同时代理 `/api` 与 `/healthz` 到 `127.0.0.1:8000`。
+> **当前状态：M5b/M5c/M6a 已接入真实后端 API 与 SSE。** 已移除 M5a 全部静态预览数据、预览模式与“界面预览/未连接后端/预览响应/M5b 接入”文案；创建任务、步骤流、审批卡、结果卡、审计状态、最近运行、刷新恢复、政策问答与评测摘要（30 场景/13 RAG，M6a 快照已同步 CI 30/30）均来自同源 `/api/...`。Vite dev proxy 同时代理 `/api` 与 `/healthz` 到 `127.0.0.1:8000`。
 
 ## 1. 技术栈与精确依赖
 
@@ -49,7 +49,7 @@ frontend/
     │   ├── RightPanel.tsx                    # 右栏 运行图 | 政策依据（窄屏抽屉）
     │   ├── RunGraph.tsx                      # 只读 React Flow 运行图 + 回放 + 列表降级
     │   ├── PolicyPanel.tsx                   # 真实 snapshot 引用 + 问政策 POST API（loading/error/retry）
-    │   ├── EvalView.tsx                      # 真实 GET /api/eval/summary 摘要 + 26/13 表（无图表）
+    │   ├── EvalView.tsx                      # 真实 GET /api/eval/summary 摘要 + 30/13 表（无图表）
     │   └── PolicyChip.tsx
     ├── test/{setup.ts,utils.tsx,fixtures.ts,mockApi.ts}  # Vitest 夹具 + 路由 mock
     └── __tests__/                            # 12 个测试文件（96 tests）
@@ -74,7 +74,7 @@ npm run preview       # Vite preview（4173）
 uv run python scripts/check_frontend_layout.py
 ```
 
-脚本先 `npm run build` 并启动 `npm run preview -- --host 127.0.0.1 --port 4173 --strictPort`，通过 Playwright `page.route` mock `**/api/**` 与 `**/healthz`（JSON + `text/event-stream`），覆盖空/运行中/待审批/已通过/报价变更/已拒绝/过期/暂停预算/创建错误/运行错误/政策 grounded+abstain/评测本地+回退（26 场景/13 RAG、来源标签通用脱敏），在 `1440×900`、`1280×800`、`1024×768`、`768×1024` 检查无页面级横向滚动、关键元素可见、评测无 canvas/svg、无外域请求、无未 mock API；截图保存至 gitignored `data/frontend-review/m5c/`（23 张 review 截图）。
+脚本先 `npm run build` 并启动 `npm run preview -- --host 127.0.0.1 --port 4173 --strictPort`，通过 Playwright `page.route` mock `**/api/**` 与 `**/healthz`（JSON + `text/event-stream`），覆盖空/运行中/待审批/已通过/报价变更/已拒绝/过期/暂停预算/创建错误/运行错误/政策 grounded+abstain/评测本地+回退（30 场景/13 RAG、来源标签通用脱敏），在 `1440×900`、`1280×800`、`1024×768`、`768×1024` 检查无页面级横向滚动、关键元素可见、评测无 canvas/svg、无外域请求、无未 mock API；截图保存至 gitignored `data/frontend-review/m6a/`（23 张 review 截图）。
 
 真实浏览器端到端验收（仓库根目录，离线无 key、不读 `.env`、不联网，只访问 127.0.0.1；临时 SQLite 后端/fixture + scripted provider + fake embedding + 临时 Chroma + Vite dev + Chromium）：
 
@@ -82,7 +82,7 @@ uv run python scripts/check_frontend_layout.py
 uv run python scripts/check_frontend_e2e.py
 ```
 
-覆盖空状态/顶栏健康+审计徽标 → 示例任务 SSE/运行图/推荐/引用 → 员工禁用审批→主管批准→真实结果卡/订单/审计/无支付按钮 → 拒绝理由含 XSS payload 字面渲染且不自动重跑 → fixture chaos `quote_version_changed_after_approval` stale→员工 reconfirm→主管批准第 2 单 → 刷新 `?run=` 恢复 → 政策问答 grounded/拒答 → 评测快照 26 行/13 行/无图表 → 1440/1024/768 无横向溢出；截图在 `data/frontend-review/m5c/e2e-*.png`（gitignored），结束时清理临时目录/服务/浏览器/线程。
+覆盖空状态/顶栏健康+审计徽标 → 示例任务 SSE/运行图/推荐/引用 → 员工禁用审批→主管批准→真实结果卡/订单/审计/无支付按钮 → 拒绝理由含 XSS payload 字面渲染且不自动重跑 → fixture chaos `quote_version_changed_after_approval` stale→员工 reconfirm→主管批准第 2 单 → 刷新 `?run=` 恢复 → 政策问答 grounded/拒答 → 评测快照 30 行/13 行/无图表 → 1440/1024/768 无横向溢出；截图在 `data/frontend-review/m6a/e2e-*.png`（gitignored），结束时清理临时目录/服务/浏览器/线程。
 
 ## 4. API 客户端与错误模型（`src/api/client.ts`）
 
@@ -127,7 +127,7 @@ uv run python scripts/check_frontend_e2e.py
 
 ## 8. 评测视图（`EvalView.tsx`）
 
-- 进入评测视图（及角色变化/重试）调用真实 `GET /api/eval/summary`（带 `X-Demo-User`），展示 loading 骨架、错误卡+重试、真实摘要：CI passed/total/gate/invariant_violations、Real passed/total/scope/gate、RAG recall@5/citation_accuracy/grounded/abstention（含 abstained/n_unanswerable 计数、样本量 n_answerable+n_unanswerable、mode、embedding/answerer、thresholds_met）；显示 `source_label`、各节来源标签（本地报告/内置快照）、报告 basename 与时间；真实 `scenarios` 表（26 行来自报告/快照）与 `rag_cases` 表（13 行；列：问题/类别/是否可回答/是否拒答/引用命中/grounded；无数据时诚实空态）。无图表/canvas/svg（评测视图内），表格内部横向滚动，页面无横向滚动；不展示原始 answer/prompt/报告路径。
+- 进入评测视图（及角色变化/重试）调用真实 `GET /api/eval/summary`（带 `X-Demo-User`），展示 loading 骨架、错误卡+重试、真实摘要：CI passed/total/gate/invariant_violations、Real passed/total/scope/gate、RAG recall@5/citation_accuracy/grounded/abstention（含 abstained/n_unanswerable 计数、样本量 n_answerable+n_unanswerable、mode、embedding/answerer、thresholds_met）；显示 `source_label`、各节来源标签（本地报告/内置快照）、报告 basename 与时间；真实 `scenarios` 表（30 行来自报告/快照）与 `rag_cases` 表（13 行；列：问题/类别/是否可回答/是否拒答/引用命中/grounded；无数据时诚实空态）。无图表/canvas/svg（评测视图内），表格内部横向滚动，页面无横向滚动；不展示原始 answer/prompt/报告路径。
 
 ## 9. 安全渲染与 source guard
 
@@ -143,10 +143,10 @@ uv run python scripts/check_frontend_e2e.py
   - `sse.test.ts`：UTF-8 跨 chunk/CRLF/多行 data/心跳/坏 JSON/形状校验、请求头、done 停止、断线重按 Last-Event-ID 续传、404 不重连、abort 不重连；
   - `app-flow.test.tsx`：创建→SSE→审批卡角色→主管批准（POST + Last-Event-ID 重连 + 新 step/snapshot + 真实结果卡/审计/无支付按钮）、创建失败保留输入、拒绝理由不自动重跑、409 stale→重确认、重确认失败保留 stale、过期 GET 懒落定→重连过期、paused_budget→resume、断线续传横幅恢复、`?run=` 刷新与 popstate、不存在 run 错误、最近运行/新建采购、顶栏审计徽标仅 valid、approval_expired、failed 卡、角色切换保值；
   - `policy.test.tsx`：snapshot 引用、chip 高亮、真实问答 loading/grounded/abstain/自定义/角色 header/错误重试；
-  - `eval.test.tsx`：真实 summary loading/错误重试/本地与快照来源标签/26 场景行（含 M5c 新增 5 场景）/13 RAG 行/无图表/空态/视图切换保值；
+  - `eval.test.tsx`：真实 summary loading/错误重试/本地与快照来源标签/30 场景行（含 M6a 新增 4 场景）/13 RAG 行/无图表/空态/视图切换保值；
   - `approval-card.test.tsx`、`roles-approval.test.tsx`、`run-graph.test.tsx`、`xss.test.tsx`、`logic.test.ts`、`shell.test.tsx`、`source-guard.test.ts`。
-- 布局脚本 `scripts/check_frontend_layout.py`（M5c 版）**PASS / exit 0**：Playwright route mock 全部 `/api/**`+`/healthz`，4 个视口无页面级横向滚动，关键元素可见，评测视图 26 场景/13 RAG 无 canvas/svg，无外域/未 mock 请求；截图在 `data/frontend-review/m5c/`（`workbench-empty/pending/running/stale/rejected/expired/paused-budget/approved/error-1440.png`、`policy-grounded/abstain-1440.png`、`eval-local/fallback-1440.png`、`narrow-1024/768.png` 等 23 张）。
-- 真实浏览器端到端脚本 `scripts/check_frontend_e2e.py` **PASS / exit 0**（headless Chromium + 真实本地 SQLite 后端/fixture + Vite dev，离线无 key）：截图 `e2e-empty/pending/approved/rejected/stale/policy-grounded/policy-abstain/eval/refreshed/reconfirmed-approved/eval-768.png` 在 `data/frontend-review/m5c/`。
+- 布局脚本 `scripts/check_frontend_layout.py`（M6a 版）**PASS / exit 0**：Playwright route mock 全部 `/api/**`+`/healthz`，4 个视口无页面级横向滚动，关键元素可见，评测视图 30 场景/13 RAG 无 canvas/svg，无外域/未 mock 请求；截图在 `data/frontend-review/m6a/`（`workbench-empty/pending/running/stale/rejected/expired/paused-budget/approved/error-1440.png`、`policy-grounded/abstain-1440.png`、`eval-local/fallback-1440.png`、`narrow-1024/768.png` 等 23 张）。
+- 真实浏览器端到端脚本 `scripts/check_frontend_e2e.py` **PASS / exit 0**（headless Chromium + 真实本地 SQLite 后端/fixture + Vite dev，离线无 key）：截图 `e2e-empty/pending/approved/rejected/stale/policy-grounded/policy-abstain/eval/refreshed/reconfirmed-approved/eval-768.png` 在 `data/frontend-review/m6a/`。
 
 ## 11. 已知限制 / 与 M5a 差异
 

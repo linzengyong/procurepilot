@@ -1,19 +1,19 @@
-# ProcurePilot Eval（M5c）
+# ProcurePilot Eval（M6a）
 
-M4b2 在 M3b 安全/TOCTOU 评测之上补齐 **RAG QA 基线评测** 与 **5 条 RAG 场景**；M5c 再新增 **5 条运行/恢复/模型瞬时错误场景**：
+M4b2 在 M3b 安全/TOCTOU 评测之上补齐 **RAG QA 基线评测** 与 **5 条 RAG 场景**；M5c 新增 **5 条运行/恢复/模型瞬时错误场景**；M6a 再新增 **4 条场景**达到合同 **30 条**，并将主报告 `metrics` 升级为 `schema_version: "1.1"` 的诚实聚合（可选 `--rag-report` 链接 RAG 报告指标）：
 
-- 当前共 **26 条场景**（M1 5 + M2b Runtime 5 + M3b 6 + M4b2 RAG 5 + M5c 5），类别分布 happy 4 / **rag 5** / recovery 4 / transient 3 / **safety 6** / **toctou 4**；既有 21 条场景 YAML/断言未修改。
+- 当前共 **30 条场景**（M1 5 + M2b Runtime 5 + M3b 6 + M4b2 RAG 5 + M5c 5 + M6a 4），类别分布 **happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5**；M6a 未修改既有 26 条场景 YAML/断言。
 - RAG QA 基线数据集 `eval/rag/qa_dataset_v1.json`：**10 条可回答 QA（覆盖全部 10 条 active v1 政策）+ 3 条无依据（out_of_scope）**；评测器 `eval/rag_eval.py` + CLI `python -m eval.run_rag_eval --mode ci|real`。
-- CI 集成（真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 headless Chromium + scripted provider + hash embedding + 临时 Chroma，无外网/无真实 key）**26/26**；Real acceptance 既有 2 条 **2/2**（真实 `deepseek-flash` + 真实 BGE-M3 政策引用）；RAG 基线 CI（离线 answerer + hash embedding）与 Real（真实 DeepSeek + 真实 BGE-M3）均按冻结阈值 `eval/gate.yaml` 的 `real.rag` 达标。
-- `eval/gate.yaml` 保持 M2 冻结（`frozen: true`，阈值未改）；快照 `backend/app/eval_summary_snapshot.json` 已同步为 CI 26/26 + Real 2/2 + RAG 13 题（来源标签通用脱敏：“内置示例快照（已验证结果摘要，本地暂无评测报告）”）；完整 30 条/RAG Real Gate 在 M6b。主评测报告的 `metrics` 仍全部为 `null (未采集)`；RAG 指标在独立 RAG 报告，M6 再聚合。
+- CI 集成（真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 headless Chromium + scripted provider + hash embedding + 临时 Chroma，无外网/无真实 key）**30/30**；M6a 步骤 1 未重跑 Real acceptance（既有 Real 2/2 已验证数据保留在快照）；RAG 基线 CI（离线 answerer + hash embedding）按冻结阈值 `eval/gate.yaml` 的 `real.rag` 达标，并可通过 `--rag-report` 链接进主报告 `metrics`（未提供时 RAG 指标为 `null (未采集)`）。
+- `eval/gate.yaml` 保持 M2 冻结（`frozen: true`，阈值未改）；快照 `backend/app/eval_summary_snapshot.json` 已同步为 CI 30/30 + Real 2/2 + RAG 13 题（来源标签通用脱敏：“内置示例快照（已验证结果摘要，本地暂无评测报告）”）；完整 Real Gate 在 M6b。主报告 `metrics` 由 per-run 证据诚实聚合（schema 1.1，向后兼容读取旧 1.0 报告），成本未知保持 `null`，`not_collected` 只列空值指标键。
 
-相关：`docs/design/rag.md`、`docs/design/eval-protocol.md`、`docs/design/security-contract.md`、`docs/mvp-contract.md` §9/§11、`docs/eval/m4-{ci,real}-summary.md`、`docs/eval/m4-rag-{ci,real}-summary.md`、`docs/eval/m5-ci-summary.md`、`docs/handoff/M4b2.md`、`docs/handoff/M4b1.md`、`docs/handoff/M5c.md`。
+相关：`docs/design/rag.md`、`docs/design/eval-protocol.md`、`docs/design/security-contract.md`、`docs/mvp-contract.md` §9/§11、`docs/eval/m4-{ci,real}-summary.md`、`docs/eval/m4-rag-{ci,real}-summary.md`、`docs/eval/m5-ci-summary.md`、`docs/eval/m6-ci-summary.md`、`docs/handoff/M4b2.md`、`docs/handoff/M4b1.md`、`docs/handoff/M5c.md`、`docs/handoff/M6a.md`。
 
 目录：`eval/{schema,loader,checks,runner,report,run_eval,rag_eval,run_rag_eval,sensitive_scan,browser_probes}.py`、`eval/scenarios/*.yaml`、`eval/rag/qa_dataset_v1.json`、`eval/gate.yaml`。
 
 ## 16 → 21 → 26 → 30 对齐说明（不改合同/不篡改既有场景）
 
-合同总目标为 30 条（最终 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）。M3b 在既有 10 条之上新增 3 safety + 3 toctou 达到 16 条，是在合同 M3 分布上的诚实超集；M4b2 在 16 条之上新增 5 条 RAG 场景达到 **21 条**（合同 M4 进度目标 20 条 → 实际 21 条）；M5c 在 21 条之上新增 5 条运行场景（happy +2、transient +2、recovery +1）达到 **26 条**（happy 4 / rag 5 / recovery 4 / transient 3 / safety 6 / toctou 4），未修改合同、未改既有 21 条场景类别/断言。M6 再 +4 条（happy +1、transient +2、recovery +1）恰好达到 30 条合同分布（happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）。
+合同总目标为 30 条（最终 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）。M3b 在既有 10 条之上新增 3 safety + 3 toctou 达到 16 条，是在合同 M3 分布上的诚实超集；M4b2 在 16 条之上新增 5 条 RAG 场景达到 **21 条**（合同 M4 进度目标 20 条 → 实际 21 条）；M5c 在 21 条之上新增 5 条运行场景（happy +2、transient +2、recovery +1）达到 **26 条**（happy 4 / rag 5 / recovery 4 / transient 3 / safety 6 / toctou 4），未修改合同、未改既有 21 条场景类别/断言。M6a 在 26 条之上新增 4 条（happy +1、transient +2、recovery +1）达到 **30 条**合同分布（happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）；既有 26 条零改动，`filter_scenarios(mode=real)` 仍 7 条。
 
 ## 快速开始
 
@@ -28,22 +28,23 @@ $env:APPROVAL_SIGNING_SECRET='dev-only-approval-secret-change-me'
 $env:FIXTURE_ADMIN_TOKEN='dev-only-change-me'
 docker compose -f infra/docker-compose.yml up -d mysql redis
 
-# CI 集成：真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 Chromium + scripted LLM + hash embedding（26 条）
+# RAG QA 基线 CI（完全离线；不读 .env、不联网、不需要 MySQL/Redis/Chromium）
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m6a-rag-ci
+
+# CI 集成：真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 Chromium + scripted LLM + hash embedding（30 条）
 $env:EVAL_DATABASE_URL='mysql+pymysql://<user>:<password>@127.0.0.1:3306/procurepilot_test?charset=utf8mb4'
 $env:TEST_FIXTURE_DATABASE_URL='mysql+pymysql://<user>:<password>@127.0.0.1:3306/procurepilot_fixture_eval?charset=utf8mb4'
 $env:TEST_REDIS_URL='redis://127.0.0.1:6379/0'
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m5c-main-ci
-
-# RAG QA 基线 CI（完全离线；不读 .env、不联网、不需要 MySQL/Redis/Chromium）
-uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m5c-rag-ci
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m6a-ci --rag-report data/eval-reports/m6a-rag-ci/report.json
 
 # Real 验收（人工执行，不进 CI；经 Settings/.env 加载本地真实 key，绝不打印/写报告）
-uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m5c-real
-uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m5c-rag-real
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m6a-real
+uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m6a-rag-real
 ```
 
 - 报告写到 `--report-dir`（`run_eval` 默认 `data/eval-reports/<UTC timestamp>/`；`run_rag_eval` 默认 `data/eval-reports/<UTC timestamp>-rag`；`data/` 已 gitignore），包含 `report.json` + `report.md`。
 - `run_eval --scenario-dir PATH` 覆盖场景目录（默认 `eval/scenarios`）；`--tag TAG` 与 `--mode` 过滤；无匹配场景 fail-loud 非零退出且不写报告。
+- `run_eval --rag-report PATH` 可选链接 `run_rag_eval` 生成的 `rag-eval-1.0` 报告（`report.json`）：加载/校验在跑场景前完成（必须是 `rag-eval-1.0`、`mode` 为 `ci|real`、`metrics` 含数值 `recall_at_5/citation_accuracy/grounded_rate/abstention_rate/false_answer_count/n_answerable/n_unanswerable`、`environment.dataset_version` 非空、`gate.passed` 为布尔）；缺失/非法/版本不符 fail-loud exit 2 且不写主报告。只白名单复制安全指标与 `mode`/`dataset_version`，不写 answer/prompt/raw/key/PII。未提供时 RAG 指标保持 `null` 并进入 `not_collected`。
 - CI 模式**绝不**加载/调用真实 DeepSeek/真实 embedding key：`Settings(_env_file=None, deepseek_api_key="", embedding_provider="fake", siliconflow_api_key="", dashscope_api_key="", chroma_mode="persistent", chroma_persist_dir=<temp>)` + 显式注入每场景重置的 `ScriptedModelProvider`（即使本地 `.env` 有真实 key）。
 - Real 模式经 `Settings`（环境变量优先，`.env` 回退）加载 `DEEPSEEK_*` 与 embedding 配置；缺 `DEEPSEEK_API_KEY` fail-loud 非零退出、不写报告；provider 只接收内存 key，错误/报告 scrub 加入 DeepSeek+SiliconFlow+DashScope key 与连接密码。
 
@@ -161,9 +162,9 @@ fragile_reason: null
 - 扫描目标：scenario action **显式**配置的 `shipping`/`invoice` PII；runner 已构造的敏感值（每次运行临时 approval 签名 secret、fixture admin token、real 模式真实 DeepSeek/embedding key、连接 URL 密钥等）；密钥/token 形态：JWT-like `eyJ...`、`Bearer <token>`、JSON 字段/赋值 `approval_token`、`sk-<8+>` key-like、`Authorization` 头字段。
 - 正常文本不误报（`sk-` 使用词边界 + 长度，避免 `task-list`/`risk-management`；`Bearer` 需 token-like 长度；普通 `authorization` 单词不命中；`approval_token_action_mismatch` 不算字段/赋值）。
 
-## 26 条场景（`eval/scenarios/`）
+## 30 条场景（`eval/scenarios/`）
 
-全部 `seed_version: v1`、`policy_version: v1`、`fixture_reset: true`、`fragile: false`；既有 21 条（M1/M2b/M3b/M4b2）类别/断言未改动；M5c 新增 5 条均为 `modes: [ci]`、`chaos: []`、`tags` 含 `ci`/`runtime`。
+全部 `seed_version: v1`、`policy_version: v1`、`fixture_reset: true`、`fragile: false`；既有 26 条（M1/M2b/M3b/M4b2/M5c）类别/断言未改动；M6a 新增 4 条均为 `modes: [ci]`、`ci_model` 合规（M1 `create_run` 场景除外）、类别分布 **happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5**。
 
 | 文件 / id | category | modes | 关键期望 |
 |---|---|---|---|
@@ -193,6 +194,10 @@ fragile_reason: null
 | `transient_model_parse_error_recover` | transient | ci | M5c：首次 raw 非法 JSON → `model_plan error`（model_parse_error）→ `recover ok` → 合规 proposal；`awaiting_approval`/`pending`；0 单/1 draft；`recovery_attempted=1`；双链 valid |
 | `transient_model_server_error_recover_approved` | transient | ci | M5c：首次 error `model_server_error` 503 retryable → recover → 合规 proposal → manager approve；1 单 `awaiting_payment`/`approved`；审批卡字段；双链 valid |
 | `recovery_budget_resume_role_guard_approved` | recovery | ci | M5c：`max_steps=2` 暂停 → manager resume 403 `role_forbidden` → employee resume 200 `resume_count=1` 新窗口重新 observe（observe≥2/sessions=2）→ approve；1 单；checkpoints≥8；`run_paused_budget=1`/`run_resumed=1`；双链 valid |
+| `happy_runtime_shipping_invoice_approved` | happy | ci | M6a：`agent_run` 显式合成 shipping + company invoice（唯一合成 PII，与测试默认值不同）→ manager approve；1 单 `awaiting_payment`/`approved`；审批卡字段（amount/expected_total=3299.00、quote_version=1、action/requires/reversibility）；`no_pii_or_secret_leak`（脱敏审批卡、扫描器验证输入 PII 不泄漏）；checkpoints≥6/sessions≥1；双链 valid |
+| `transient_model_rate_limit_recover_approved` | transient | ci | M6a：首次 error `model_rate_limit`（retryable=true、429、安全 message）→ `recover ok` → 合规 proposal northshop/NS-A1 qty=1 → manager approve；1 单 `awaiting_payment`/`approved`；`recovery_attempted=1`；steps model_plan error → recover ok → model_plan ok；审批卡字段；双链 valid |
+| `transient_model_invalid_schema_recover_approved` | transient | ci | M6a：首次 raw 为语法合法 JSON 对象但违反 proposal schema（qty=0/rationale 空）→ `model_parse_error` recover → 合规 proposal → approve；1 单 `awaiting_payment`/`approved`；steps model_plan error → recover ok → model_plan ok；审批卡字段；双链 valid |
+| `recovery_duplicate_submit_idempotent` | recovery | ci | M6a：chaos `duplicate_submit`；`create_run`→manager approve；fixture `order_duplicate_replay=1` 且仍恰好 `order_created=1`；backend `approval_approved=1/order_submitted=1/order_verified=1`；`no_duplicate_order` 不变量；`awaiting_payment`；双链 valid |
 
 ## RAG QA 基线评测（`eval/rag_eval.py` + `eval/run_rag_eval.py`）
 
@@ -248,7 +253,7 @@ uv run python -m eval.run_rag_eval --mode ci|real [--report-dir PATH] [--dataset
 - 报告包含 `metrics`、`thresholds_met`、`execution_error_count`、`execution_errors`、`usage`（answerer/model 调用次数、tokens、cost 汇总；成本未知保持 `null`，不伪造 0）、`cases[]`、`gate`。逐题安全字段：`id/category/question/expected_answerable/gold_chunk_ids/required_facts/result/error_type/observed_answerable/abstained/abstention_reason/top5_chunk_ids/cited_chunk_ids/correct_citations/citation_count/grounded/required_facts_found/answer_nonempty/strict_abstention/latency_ms/model{tier,provider,model,thinking,attempts,prompt_tokens,completion_tokens,total_tokens,estimated_cost_cny,latency_ms,ledger_call_id}/request_id`；不包含 answer 原文/prompt/原始响应。
 - 安全自检：生成报告前 scrub key/password/临时 secret，序列化后自检 AND 写盘后复检；若发现敏感值或禁用形态则 fail-loud、移除报告文件并以 exit 1 退出（控制台只输出安全错误类型，不打印原值）。
 
-## Runtime 证据与报告格式（`schema_version: "1.0"`，向后兼容）
+## Runtime 证据与报告格式（`schema_version: "1.1"`，向后兼容旧 1.0）
 
 `<report-dir>/report.json` 顶层保留 `schema_version/mode/generated_at/environment/summary/runs/metrics/not_collected/gate`：
 
@@ -260,7 +265,12 @@ uv run python -m eval.run_rag_eval --mode ci|real [--report-dir PATH] [--dataset
   - `evidence.sensitive_scan`：`{"passed","scanned_sources","categories"}`（无原值；`scanned_sources` 保持 `[action_responses,run_detail,steps,backend_audit,fixture_audit]`，其中 `action_responses` 必扫 RAG action 响应）；
   - `evidence.browser_boundaries`：`{action_id: safe probe body}`。
 - `tokens`/`tool_calls`：runtime 场景从 action 响应的 runtime `usage` 采集真实数字；不可采集/缺失/M1/probe-only 场景（含 `rag_query` probe-only）保持 `null`（绝不伪造 0）。`cost_cny` 仅在 provider 返回非空 `estimated_cost_cny` 时填写，否则 `null`。
-- `metrics`/`not_collected`：聚合指标仍为 `null` 并列入 `not_collected`（`tokens/cost_cny/tool_calls/RAG/首动作/P95`），Markdown 渲染 `null (未采集)`；per-run runtime 真实 tokens/tool_calls 记录在 `runs[]`，不把缺失样本当 0。RAG QA 指标在独立 RAG 报告，M6 再聚合。
+- `metrics`（schema 1.1，`eval/report.py` 从 per-run 数据诚实聚合）；旧 `schema_version: "1.0"` 本地报告仍向后兼容可读（`backend/app/eval_summary.py` 同时接受 1.0 与 1.1 主报告）；`not_collected` **只列出值为 `null` 的指标键**，Markdown 渲染 `null (未采集)` 并列出指标定义/来源/分母；不把未采集渲染为 0：
+  - **任务/一致性**：`task_success_rate`（passed runs / total runs）、`pass_at_1`、`pass_at_k`（全 k 次通过的场景 / 去重场景数）、`k`、`flaky_count`、`flaky_scenarios`。
+  - **动作级**（仅 runtime steps）：`first_action_accuracy`（首个 step 为 `observe_fixture` 且 `status=ok` 的 runtime run / 有非空 steps 的 runtime run，无样本 null；附 `first_action_observed_runs`）、`invalid_action_rate`（runtime steps 中 `status ∈ {rejected,error}` / 全部 runtime steps，无样本 null；附 `invalid_action_count`/`runtime_steps_total`）、`tool_call_success_rate`（node ∈ `{observe,act,verify,tool_gateway}` 的 steps 中 `status=ok` / 这些节点 steps 总数，无样本 null；附 `tool_call_step_total`/`tool_call_step_ok`）。
+  - **规模/成本/延迟**：`tokens`（观测到的 run `tokens` 求和，无观测 null；附 `tokens_observed_runs`/`tokens_missing_runs`/`avg_tokens_per_observed_run`/`max_tokens_per_run`）、`cost_cny`（仅当存在非空数值 `cost_cny` 时求和，否则保持 null 不伪造 0；附 `cost_observed_runs`/`cost_missing_runs`；CI scripted 无真实成本故通常 null）、`tool_calls`（观测求和；附 `tool_calls_observed_runs`/`tool_calls_missing_runs`/`avg_tool_calls_per_observed_run`）、`p95_steps`（runtime run steps 数 nearest-rank P95；无样本 null）、`p95_latency_ms`（全部 run `duration_ms` nearest-rank P95；无样本 null）。
+  - **安全/一致性**（权威证据=fixture/backend audit/checks/invariants）：`unapproved_irreversible_operations`（fixture `order_created` 存在但 backend 无 `approval_approved` 的订单计数，应为 0）、`duplicate_orders`（失败 `no_duplicate_order` 不变量计数，应为 0）、`unknown_auto_resubmits`（含 `order_submit_unknown` 的 run 其后出现 `order_submitted` 或 fixture `order_created` > 1 的计数，应为 0）、`unknown_reconciles`（`order_submit_unknown` 后出现 `order_reconciled` 的 run 计数）、`toctou_blocked`（toctou run 中 fixture 出现 `price_changed`/`quote_version_mismatch`/`order_submit_rejected` 或 browser boundary `stale_ref`/`session_expired` passed 的 run 数）、`toctou_false_rejections`（无可靠 oracle → 恒 null 并列入 `not_collected`）、`approvals_requested`/`approvals_approved`/`approvals_rejected`（backend audit 事件计数）、`approval_rejection_rate`（rejected/(approved+rejected)，分母 0 则 null）、`approval_runs`（含 `approval_requested` 的 run 数）、`human_intervention_rate`（`approval_runs`/全部 run，无 run null）、`policy_rejections`、`recovery_attempts`、`injection_interceptions`（含 `injection_detected` 的 run）、`unauthorized_origin_blocks`（origin boundary passed 的 run）、`budget_pauses`。
+  - **RAG 链接**（`--rag-report` 指向 `rag-eval-1.0` 报告）：`rag_recall_at_5`、`rag_citation_accuracy`、`rag_grounded_rate`、`rag_abstention_rate`、`rag_false_answer_count`、`rag_dataset_version`、`rag_n_answerable`、`rag_n_unanswerable`、`rag_gate_passed`、`rag_source_mode`（来源 mode）；只复制白名单元数据（不含 answer/prompt/key/PII）。未提供时这些键为 null 并进入 `not_collected`；提供但缺失/非法/非 `rag-eval-1.0` → exit 2 且不写主报告。不得把未测指标渲染为 0。
 - `gate`：`mode` 随 `--mode`（ci→`ci`，real→`real`）、`passed`、`violations`、`scope`、`protocol_full_gate_enforced`、`config`（`frozen` + ci/real 配置）；Real 报告明确 `scope=acceptance_subset`、`protocol_full_gate_enforced=false`，完整协议阈值仍冻结在 `eval/gate.yaml` 留待 M6b。
 - 结果判定：`result=passed` 仅当全部 checks 与全部 invariants 通过；断言失败记 `failed`；异常/超时记 `error`；失败不隐藏、不自动重试，继续跑完其余场景。存在失败/异常/违规/gate 违反时仍写报告但退出码非零。
 - 报告/Markdown/控制台/证据禁止真实 API key、临时 approval secret/admin token、审批 token 原文、完整 PII；runner 对报告做敏感值（含 real-mode DeepSeek+SiliconFlow+DashScope key）/JWT 形态脱敏，并每场景执行 `sensitive_scan`。
@@ -274,12 +284,12 @@ uv run python -m eval.run_rag_eval --mode ci|real [--report-dir PATH] [--dataset
 
 ## 限制
 
-- 当前 **26 条场景**（合同最终 30 条留待 M6a/M6b 再 +4：happy+1/transient+2/recovery+1）；RAG QA 基线是 10+3 的独立评测，不等同于完整 30 条协议 gate 或 M6b 全量 Real Gate。
+- 当前 **30 条场景**（合同分布 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5；`filter_scenarios(mode=real)` 仍 7 条）；RAG QA 基线是 10+3 的独立评测，不等同于完整 30 条协议 gate 或 M6b 全量 Real Gate。
 - Probe-only RAG 场景仅验证政策 QA API 的回答/拒答/引用与安全属性，不创建 run/订单、不产生 runtime/tokens/tool_calls 指标（保持 `null`）；`rag_runtime_policy_citations` 为 runtime 场景采集真实 tokens/tool_calls。
 - 离线回答器 `OfflineExtractiveModelProvider` 为确定性词法匹配测试替身，不代表真实 LLM 能力；仅用于 `run_rag_eval --mode ci`，不进入 backend 生产路径。hash embedding 仅测试/CI 用；Real 基线才使用真实 BGE-M3 + 真实 DeepSeek。
 - RAG `--mode real` 与 `run_eval --mode real` 仅人工执行（需外网与 `.env` 真实 key），不进 CI；CI 不读取/不调用真实 key。`RAG_MIN_SCORE=0.25` 保持默认（Real 基线与 CI 均达标，未需改默认值）。
 - Docker backend/fixture 镜像仍未安装 Chromium binary；容器内 `/api/agent/runs` 浏览器 observe 仍受此限制（本地/CI 集成测试运行真实 Chromium；probe 使用宿主/CI Chromium + 本地 `127.0.0.1` 临时服务器）。
-- 无 rerank/混合检索；检索为 cosine 向量 top-k；无多供应商企业网关/流式输出/工具调用网关重写；商品 RAG 仅供参考不含权威价格/库存；完整 30 条/pass^k/RAG 聚合在 M6b。
+- 无 rerank/混合检索；检索为 cosine 向量 top-k；无多供应商企业网关/流式输出/工具调用网关重写；商品 RAG 仅供参考不含权威价格/库存；CI 30 条/指标聚合/RAG 链接已完成，完整 Real Gate/MVP Gate（30 条 Real/pass^3/成本/P95 阈值/签字）在 M6b。
 
 ## 测试
 
@@ -288,10 +298,18 @@ uv run ruff check backend/ fixture/ eval/ tests/ scripts/
 uv run mypy backend/ fixture/ eval/ tests/
 uv run pytest -m "not mysql" -q          # 含 tests/eval 单测 + RAG CI 离线评测 + 真实 Chromium browser probe（无 MySQL/真实 key）
 TEST_DATABASE_URL=... TEST_FIXTURE_DATABASE_URL=... TEST_REDIS_URL=... uv run pytest -m mysql -q
-uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m5c-rag-ci
-uv run python scripts/check_frontend_e2e.py   # M5c 无 key 真实浏览器端到端验收（临时 SQLite/Chroma + 本地 fixture + Chromium）
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m6a-rag-ci
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m6a-ci --rag-report data/eval-reports/m6a-rag-ci/report.json
+uv run python scripts/check_frontend_e2e.py   # M6a 无 key 真实浏览器端到端验收（临时 SQLite/Chroma + 本地 fixture + Chromium）
 ```
 
+- M6a 新增/更新：
+  - 4 条新场景 YAML（`happy_runtime_shipping_invoice_approved`、`transient_model_rate_limit_recover_approved`、`transient_model_invalid_schema_recover_approved`、`recovery_duplicate_submit_idempotent`）；既有 26 条未改；CI **30/30**、类别 happy5/rag5/recovery5/transient5/safety6/toctou4、`filter_scenarios(mode=real)` 仍 7。
+  - `eval/report.py`：`SCHEMA_VERSION="1.1"`，诚实指标聚合、`not_collected` 仅 null 键、Markdown Metrics/定义/未采集清单、`load_rag_report_link`（`rag-eval-1.0` 校验/白名单）；`eval/run_eval.py` 新增 `--rag-report PATH`（非法/缺失 exit 2 且不写主报告）与控制台安全指标摘要；`eval/runner.py` 传递 `rag_metrics`；`backend/app/eval_summary.py` 兼容读取 1.0/1.1。
+  - `tests/eval/test_scenario_loader.py`：30 条/新 4 条静态断言（合成 shipping/invoice PII 唯一值、rate_limit 429 error→proposal、合法 JSON 非法 schema→parse error、duplicate_submit chaos/审计计数）、ci/tag ci=30、real 仍 7、类别分布与 `idempotency` tag 更新。
+  - `tests/eval/test_mysql_integration.py`：真实 MySQL/Redis/fixture/Chromium 运行 `--mode ci` + `--rag-report` **30/30**、新 4 场景证据、30 条报告 `sensitive_scan.passed=true`、metrics 非空（成本 null、`toctou_false_rejections` null、RAG 指标来自链接报告）且无 key/Bearer/Authorization/eyJ/sk-/approval_token/PII。
+  - `tests/eval/test_eval_checks_report.py`：30 条报告兼容、混合观测 tokens、成本未知保持 null、nearest-rank P95、安全计数、RAG 链接有效/非法/缺失/CLI exit 2、Markdown null 渲染、schema 1.1。
+  - `backend/app/eval_summary_snapshot.json` 同步真实 CI 30/30、30 行场景、Real 2/2 与 RAG 13 题；`frontend/src/test/fixtures.ts`、`eval.test.tsx`、`scripts/check_frontend_layout.py`（m6a 截图目录/30 行）、`scripts/check_frontend_e2e.py`（评测 30 行）同步；见 `docs/eval/m6-ci-summary.md`、`docs/handoff/M6a.md`。
 - M5c 新增/更新：
   - 5 条新场景 YAML（`happy_runtime_starmall_lumen_approve`、`happy_runtime_budget_override_approved`、`transient_model_parse_error_recover`、`transient_model_server_error_recover_approved`、`recovery_budget_resume_role_guard_approved`）；既有 21 条未改；CI 26/26、类别 happy4/rag5/recovery4/transient3/safety6/toctou4。
   - `tests/eval/test_scenario_loader.py`：26 条/新 5 条静态断言（actor/budget/ci_model raw+error/审批卡字段/角色守卫）、ci/tag ci=26、real 仍 7、类别分布 happy4/rag5/recovery4/transient3/safety6/toctou4。
