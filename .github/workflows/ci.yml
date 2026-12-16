@@ -21,7 +21,7 @@ jobs:
       - name: Install Chromium for Playwright
         run: uv run playwright install --with-deps chromium
       - name: Ruff
-        run: uv run ruff check backend/ fixture/ eval/ tests/
+        run: uv run ruff check backend/ fixture/ eval/ tests/ scripts/
       - name: Mypy
         run: uv run mypy backend/ fixture/ eval/ tests/
       - name: Pytest unit
@@ -141,14 +141,55 @@ jobs:
         run: uv sync --all-extras
       - name: Install Chromium for Playwright
         run: uv run playwright install --with-deps chromium
+      - name: Run RAG eval CI baseline
+        run: uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/rag-ci
       - name: Run eval CI mode
-        run: uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci
+        run: uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci --rag-report data/eval-reports/rag-ci/report.json
+      - name: Verify eval CI report
+        run: |
+          uv run python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("data/eval-reports/ci/report.json").read_text(encoding="utf-8"))
+          rag_report = json.loads(Path("data/eval-reports/rag-ci/report.json").read_text(encoding="utf-8"))
+          summary = report.get("summary") or {}
+          gate = report.get("gate") or {}
+          assert report.get("mode") == "ci", report.get("mode")
+          assert summary.get("total_runs") == 30, summary.get("total_runs")
+          assert summary.get("passed_runs") == 30, summary.get("passed_runs")
+          assert summary.get("invariant_violations") == 0, summary.get("invariant_violations")
+          assert gate.get("passed") is True, gate.get("violations")
+          assert rag_report.get("gate", {}).get("passed") is True
+          metrics = report.get("metrics") or {}
+          rag_fields = [
+              "rag_recall_at_5",
+              "rag_citation_accuracy",
+              "rag_grounded_rate",
+              "rag_abstention_rate",
+              "rag_false_answer_count",
+              "rag_dataset_version",
+              "rag_n_answerable",
+              "rag_n_unanswerable",
+              "rag_gate_passed",
+          ]
+          missing = [key for key in rag_fields if metrics.get(key) is None]
+          assert not missing, f"missing linked RAG metrics: {missing}"
+          assert metrics.get("rag_source_mode") == "ci"
+          print(
+              f"eval-ci verified: total_runs={summary['total_runs']} "
+              f"passed_runs={summary['passed_runs']} gate={gate.get('passed')} "
+              f"rag_gate={rag_report['gate'].get('passed')}"
+          )
+          PY
       - name: Upload eval report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: eval-report
-          path: data/eval-reports/ci
+          path: |
+            data/eval-reports/ci
+            data/eval-reports/rag-ci
 
   secret-scan:
     runs-on: ubuntu-latest
@@ -170,6 +211,10 @@ jobs:
         run: docker build -f fixture/Dockerfile -t procurepilot-fixture:ci .
       - name: Build backend image
         run: docker build -f backend/Dockerfile -t procurepilot-backend:ci .
+      - name: Build frontend image
+        run: docker build -f frontend/Dockerfile -t procurepilot-frontend:ci frontend
+      - name: Validate compose config
+        run: docker compose -f infra/docker-compose.yml config --quiet
 
   frontend:
     runs-on: ubuntu-latest

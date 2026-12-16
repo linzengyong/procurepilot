@@ -85,3 +85,8 @@ uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-repor
 ```
 
 > CI eval 不读取 `.env`、不联网、不使用真实 key。未触碰 n8n 容器；未推送远程、未修改 `main`。M6a 步骤 1 未重跑 Real acceptance/RAG Real；快照保留既有已验证脱敏 Real 2/2 与 RAG 13 题数据，待 M6b 完整 Real Gate 再按协议执行。
+
+## CI workflow 链接（步骤 2 补充）
+
+- `.github/workflows/ci.yml` 的 `eval-ci` 已按上述顺序运行：先 `run_rag_eval --mode ci --report-dir data/eval-reports/rag-ci`，再 `run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci --rag-report data/eval-reports/rag-ci/report.json`；随后内联校验主报告 `summary.total_runs==30`、`passed_runs==30`、`invariant_violations==0`、`gate.passed is True` 且链接的 RAG metrics 字段非 null，并上传 `data/eval-reports/ci` 与 `data/eval-reports/rag-ci`（`eval-report` artifact）；不运行 Real/RAG Real、不使用真实 key。
+- `docker-build` 构建 fixture/backend/frontend 镜像并执行 `docker compose -f infra/docker-compose.yml config --quiet`；`lint-type-unit` ruff 覆盖 `scripts/`。本节仅补充步骤 2 CI 变更，不改动步骤 1 实测数据。
