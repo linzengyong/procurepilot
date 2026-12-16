@@ -26,6 +26,8 @@ jobs:
         run: uv run mypy backend/ fixture/ eval/ tests/
       - name: Pytest unit
         run: uv run pytest -m "not mysql" -q
+      - name: Run RAG CI baseline
+        run: uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/rag-ci
 
   backend:
     runs-on: ubuntu-latest
