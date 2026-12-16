@@ -3459,6 +3459,15 @@ class ProcurementService:
             ).all()
             approval = self._latest_approval(session, run_id)
             result = self._result(run)
+            recommendation = result.get("recommendation")
+            policy_citations: Any = result.get("policy_citations")
+            if not isinstance(policy_citations, list):
+                if isinstance(recommendation, dict) and isinstance(
+                    recommendation.get("policy_citations"), list
+                ):
+                    policy_citations = recommendation["policy_citations"]
+                else:
+                    policy_citations = []
             return {
                 "run": self._run_summary(run),
                 "steps": [self._step_dict(step) for step in steps],
@@ -3467,6 +3476,7 @@ class ProcurementService:
                 if approval is not None
                 else None,
                 "order": result.get("order"),
+                "policy_citations": policy_citations,
             }
 
     def list_runs(self, limit: int = 50) -> dict[str, Any]:

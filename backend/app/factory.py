@@ -18,15 +18,21 @@ from backend.app.config import Settings
 from backend.app.db import create_db_engine, create_session_factory
 from backend.app.errors import AppError
 from backend.app.fixture_client import FixtureClient, FixtureGateway
+from backend.app.model_gateway import build_model_call_layer
 from backend.app.redis_client import RateLimiter, RedisRateLimiter
 from backend.app.routes import create_router
 from backend.app.runtime_service import AgentRuntimeService
 from backend.app.service import ProcurementService
+from backend.gateway import ModelCallLayer, UsageLedger
 from backend.integrations.events import (
     AutomationEventSink,
     build_event_sink,
 )
-from backend.model.provider import DeepSeekProvider, ModelProvider
+from backend.model.embedding import EmbeddingProvider, build_embedding_provider
+from backend.model.provider import ModelProvider
+from backend.rag.metadata import RagMetadataStore
+from backend.rag.qa import PolicyQAService
+from backend.rag.vector_store import ChromaVectorStore, VectorStore
 
 logger = logging.getLogger("procurepilot.backend")
 
@@ -41,6 +47,11 @@ def create_app(
     checkpointer: Any | None = None,
     event_sink: AutomationEventSink | None = None,
     browser_session_factory: BrowserSessionFactory | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
+    vector_store: VectorStore | None = None,
+    model_call_layer: ModelCallLayer | None = None,
+    usage_ledger: UsageLedger | None = None,
+    policy_qa_service: PolicyQAService | None = None,
 ) -> FastAPI:
     app_settings = settings or Settings()
     app_settings.validate_runtime()
@@ -69,21 +80,53 @@ def create_app(
         sink = build_event_sink(
             app_settings.automation_event_sink, app_settings.automation_event_log
         )
-    owns_model_provider = model_provider is None
-    provider: ModelProvider = (
+    owns_model_call_layer = model_call_layer is None
+    if model_call_layer is not None:
+        layer = model_call_layer
+    else:
+        layer = build_model_call_layer(
+            app_settings,
+            model_provider=model_provider,
+            ledger=usage_ledger,
+            engine=engine,
+            session_factory=session_factory,
+            clock=clock,
+        )
+    resolved_ledger: UsageLedger | None = usage_ledger or getattr(layer, "ledger", None)
+    provider_for_state: Any = (
         model_provider
         if model_provider is not None
-        else DeepSeekProvider(
-            api_key=app_settings.deepseek_api_key,
-            base_url=app_settings.deepseek_base_url,
-            model=app_settings.deepseek_model,
-            thinking=app_settings.deepseek_thinking,
-            timeout_seconds=app_settings.deepseek_timeout_seconds,
-            max_retries=app_settings.deepseek_max_retries,
-            input_price_cny_per_million=app_settings.deepseek_input_price_cny_per_million,
-            output_price_cny_per_million=app_settings.deepseek_output_price_cny_per_million,
+        else layer.provider_for_tier("fast")
+    )
+    if provider_for_state is None and model_provider is not None:
+        provider_for_state = model_provider
+    policy_store: VectorStore = (
+        vector_store
+        if vector_store is not None
+        else ChromaVectorStore(
+            mode=app_settings.chroma_mode,
+            persist_dir=app_settings.chroma_persist_dir,
+            host=app_settings.chroma_host,
+            port=app_settings.chroma_port,
         )
     )
+    owns_policy_qa_service = policy_qa_service is None
+    if policy_qa_service is not None:
+        policy_service = policy_qa_service
+    else:
+        embedding_factory = (
+            None
+            if embedding_provider is not None
+            else (lambda: build_embedding_provider(app_settings))
+        )
+        policy_service = PolicyQAService(
+            embedding_provider=embedding_provider,
+            embedding_provider_factory=embedding_factory,
+            vector_store=policy_store,
+            metadata_store=RagMetadataStore(engine),
+            model_call_layer=layer,
+            rag_min_score=app_settings.rag_min_score,
+        )
     checkpointer_handle: CheckpointerHandle = (
         CheckpointerHandle(saver=checkpointer, kind="injected")
         if checkpointer is not None
@@ -102,11 +145,13 @@ def create_app(
         engine=engine,
         session_factory=session_factory,
         fixture_client=fixture,
-        model_provider=provider,
+        model_provider=provider_for_state,
         event_sink=sink,
         checkpointer=checkpointer_handle.saver,
         clock=clock,
         browser_session_factory=browser_session_factory,
+        model_call_layer=layer,
+        policy_qa_service=policy_service,
     )
     service.runtime_gate = runtime_service
 
@@ -119,10 +164,10 @@ def create_app(
             fixture.close()
             limiter.close()
             checkpointer_handle.close()
-            if owns_model_provider:
-                close_provider = getattr(provider, "close", None)
-                if callable(close_provider):
-                    close_provider()
+            if owns_policy_qa_service:
+                policy_service.close()
+            if owns_model_call_layer:
+                layer.close()
             engine.dispose()
 
     app = FastAPI(
@@ -143,7 +188,11 @@ def create_app(
     app.state.rate_limiter = limiter
     app.state.fixture_client = fixture
     app.state.event_sink = sink
-    app.state.model_provider = provider
+    app.state.model_provider = provider_for_state
+    app.state.model_call_layer = layer
+    app.state.usage_ledger = resolved_ledger
+    app.state.policy_qa_service = policy_service
+    app.state.embedding_provider = embedding_provider
     app.state.checkpointer_handle = checkpointer_handle
 
     @app.exception_handler(AppError)
@@ -215,5 +264,7 @@ def create_app(
             },
         )
 
-    app.include_router(create_router(service, app_settings, runtime_service, sink))
+    app.include_router(
+        create_router(service, app_settings, runtime_service, sink, policy_service)
+    )
     return app

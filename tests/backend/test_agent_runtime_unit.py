@@ -188,6 +188,7 @@ def test_runtime_happy_path_awaiting_approval_then_m1_approve_and_reject(
         expected_audits = [
             "run_created",
             "observation_completed",
+            "policy_retrieved",
             "policy_evaluated",
             "draft_created",
             "approval_requested",

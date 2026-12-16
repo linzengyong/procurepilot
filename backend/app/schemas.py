@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ShippingInput(BaseModel):
@@ -63,3 +63,25 @@ class AgentResumeRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     budget: AgentBudgetOverride | None = None
+
+
+class PolicyQueryRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    question: str = Field(min_length=1, max_length=1000)
+    top_k: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("question")
+    @classmethod
+    def _validate_question(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("question must not be blank")
+        return cleaned
+
+    @field_validator("top_k", mode="before")
+    @classmethod
+    def _reject_bool_top_k(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("top_k must be an integer between 1 and 20")
+        return value

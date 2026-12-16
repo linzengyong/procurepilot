@@ -163,6 +163,7 @@ def test_backend_model_rag_and_gateway_foundations_exist() -> None:
         "ingestion.py",
         "retrieval.py",
         "metadata.py",
+        "qa.py",
         "corpus/policy_v1.json",
         "corpus/product_catalog_v1.json",
     } <= rag_files

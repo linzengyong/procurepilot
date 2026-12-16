@@ -1,19 +1,25 @@
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
 from backend.app.config import Settings
 from backend.app.demo_auth import DemoUser, get_demo_user, require_role
+from backend.app.errors import AppError
 from backend.app.runtime_service import AgentRuntimeService
 from backend.app.schemas import (
     AgentResumeRequest,
     AgentRunRequest,
     CreateRunRequest,
+    PolicyQueryRequest,
     RejectRequest,
 )
 from backend.app.service import ProcurementService
 from backend.integrations.events import AutomationEventSink, emit_event_sync, make_event
+from backend.model.embedding import EmbeddingError
+from backend.rag.errors import RagError
+from backend.rag.qa import PolicyQAError, PolicyQAService, map_rag_error_for_api
 
 
 def create_router(
@@ -21,6 +27,7 @@ def create_router(
     settings: Settings,
     runtime_service: AgentRuntimeService | None = None,
     event_sink: AutomationEventSink | None = None,
+    policy_qa_service: PolicyQAService | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -182,5 +189,43 @@ def create_router(
         _user: Annotated[DemoUser, Depends(get_demo_user)],
     ) -> dict[str, Any]:
         return service.verify_audit()
+
+    @router.post("/api/rag/policy/query")
+    def policy_query(
+        payload: PolicyQueryRequest,
+        user: Annotated[DemoUser, Depends(get_demo_user)],
+    ) -> dict[str, Any]:
+        if policy_qa_service is None:
+            raise RuntimeError("policy QA service is not configured")
+        service.enforce_rate_limit(
+            "policy_query", user.username, settings.rate_limit_create_run_max
+        )
+        try:
+            result = policy_qa_service.answer(
+                payload.question,
+                top_k=payload.top_k,
+                actor=f"demo:{user.username}",
+                request_id=f"rag_{uuid4().hex}",
+            )
+            return result.to_safe_dict()
+        except PolicyQAError as exc:
+            raise AppError(
+                exc.status_code,
+                exc.error_type,
+                exc.message,
+                retryable=exc.retryable,
+                suggested_fix=exc.suggested_fix,
+                extra=exc.extra,
+            ) from None
+        except (RagError, EmbeddingError) as exc:
+            mapped = map_rag_error_for_api(exc)
+            raise AppError(
+                mapped.status_code,
+                mapped.error_type,
+                mapped.message,
+                retryable=mapped.retryable,
+                suggested_fix=mapped.suggested_fix,
+                extra=mapped.extra,
+            ) from None
 
     return router
