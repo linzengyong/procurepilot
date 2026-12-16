@@ -64,6 +64,7 @@ from eval.schema import (
     CiRawEntry,
     CreateRunAction,
     GateConfig,
+    RagQueryAction,
     ReconfirmAction,
     RejectAction,
     Scenario,
@@ -296,6 +297,233 @@ def _usage_report_fields(
     return {"tokens": tokens, "cost_cny": cost_cny, "tool_calls": tool_calls}
 
 
+_POLICY_CITATION_SAFE_KEYS: tuple[str, ...] = (
+    "source_id",
+    "title",
+    "version",
+    "chunk_id",
+    "chunk_index",
+    "score",
+    "effective_date",
+    "status",
+    "effective_to",
+    "excerpt",
+)
+
+_RAG_MODEL_SAFE_KEYS: tuple[str, ...] = (
+    "tier",
+    "provider",
+    "model",
+    "thinking",
+    "attempts",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "estimated_cost_cny",
+    "latency_ms",
+    "ledger_call_id",
+)
+
+
+def _safe_policy_citations(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        safe: dict[str, Any] = {}
+        for key in ("source_id", "title", "version", "chunk_id", "effective_date", "status"):
+            raw = item.get(key)
+            if isinstance(raw, str) and raw.strip():
+                safe[key] = raw[:256]
+        effective_to = item.get("effective_to")
+        if effective_to is None:
+            safe["effective_to"] = None
+        elif isinstance(effective_to, str):
+            safe["effective_to"] = effective_to[:64]
+        chunk_index = item.get("chunk_index")
+        if isinstance(chunk_index, int) and not isinstance(chunk_index, bool):
+            safe["chunk_index"] = chunk_index
+        score = item.get("score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            safe["score"] = float(score)
+        excerpt = item.get("excerpt")
+        if isinstance(excerpt, str):
+            safe["excerpt"] = excerpt[:300]
+        if safe.get("source_id") and safe.get("chunk_id"):
+            result.append(safe)
+    return result
+
+
+def _policy_citations_from_body(value: Any) -> list[Any] | None:
+    if not isinstance(value, dict):
+        return None
+    top_level = value.get("policy_citations")
+    if isinstance(top_level, list):
+        return top_level
+    recommendation = value.get("recommendation")
+    if isinstance(recommendation, dict) and isinstance(
+        recommendation.get("policy_citations"), list
+    ):
+        return list(recommendation["policy_citations"])
+    return None
+
+
+def _safe_embedding_meta(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key in ("provider", "model"):
+        raw = value.get(key)
+        if isinstance(raw, str) and raw.strip():
+            result[key] = raw[:128]
+    dimension = value.get("dimension")
+    if isinstance(dimension, int) and not isinstance(dimension, bool):
+        result["dimension"] = dimension
+    return result
+
+
+def _safe_retrieval_summary(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key in ("top_k", "hit_count"):
+        raw = value.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            result[key] = raw
+    top_score = value.get("top_score")
+    if top_score is None:
+        result["top_score"] = None
+    elif isinstance(top_score, (int, float)) and not isinstance(top_score, bool):
+        result["top_score"] = float(top_score)
+    return result
+
+
+def _safe_rag_model_meta(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, Any] = {}
+    for key in _RAG_MODEL_SAFE_KEYS:
+        if key not in value:
+            continue
+        item = value[key]
+        if key == "estimated_cost_cny":
+            if item is None:
+                result[key] = None
+            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                result[key] = float(item)
+        elif key in {"attempts", "prompt_tokens", "completion_tokens", "total_tokens", "latency_ms"}:
+            if isinstance(item, int) and not isinstance(item, bool):
+                result[key] = item
+        elif isinstance(item, str) and item.strip():
+            result[key] = item[:128]
+    return result or None
+
+
+def _safe_rag_query_evidence(outcome: Any) -> dict[str, Any]:
+    outcome_dict = _as_dict(outcome)
+    body = _as_dict(outcome_dict.get("body"))
+    result: dict[str, Any] = {"status_code": outcome_dict.get("status_code")}
+    for key in ("request_id", "policy_version", "corpus_version"):
+        raw = body.get(key)
+        if isinstance(raw, str) and raw.strip():
+            result[key] = raw[:128]
+    for key in ("answerable", "abstained"):
+        if isinstance(body.get(key), bool):
+            result[key] = body[key]
+    if "abstention_reason" in body:
+        raw_reason = body.get("abstention_reason")
+        if raw_reason is None or isinstance(raw_reason, str):
+            result["abstention_reason"] = raw_reason[:128] if isinstance(raw_reason, str) else None
+    citations = body.get("citations")
+    if isinstance(citations, list):
+        result["citations"] = _safe_policy_citations(citations)
+    retrieval = _safe_retrieval_summary(body.get("retrieval"))
+    if retrieval:
+        result["retrieval"] = retrieval
+    embedding = _safe_embedding_meta(body.get("embedding"))
+    if embedding:
+        result["embedding"] = embedding
+    model = _safe_rag_model_meta(body.get("model"))
+    if model is not None:
+        result["model"] = model
+    error_obj = _as_dict(body.get("error"))
+    raw_error_type = error_obj.get("error_type")
+    if isinstance(raw_error_type, str) and raw_error_type.strip():
+        safe_error = "".join(
+            char
+            for char in raw_error_type.strip()
+            if char.isalnum() or char in "_.-"
+        )[:64]
+        if safe_error:
+            result["error_type"] = safe_error
+    return result
+
+
+def _safe_policy_retrieval(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    result: dict[str, Any] = {}
+    for key in ("status", "corpus_version", "policy_version", "error_type"):
+        raw = value.get(key)
+        if isinstance(raw, str) and raw.strip():
+            result[key] = raw[:128]
+    for key in ("top_k", "hit_count"):
+        raw = value.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            result[key] = raw
+    embedding = _safe_embedding_meta(value.get("embedding"))
+    if embedding:
+        result["embedding"] = embedding
+    for key in ("hits", "citations"):
+        raw_items = value.get(key)
+        if not isinstance(raw_items, list):
+            continue
+        safe_items: list[dict[str, Any]] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            safe_item: dict[str, Any] = {}
+            for subkey in ("chunk_id", "source_id", "title", "version"):
+                raw = item.get(subkey)
+                if isinstance(raw, str) and raw.strip():
+                    safe_item[subkey] = raw[:256]
+            score = item.get("score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                safe_item["score"] = float(score)
+            if safe_item:
+                safe_items.append(safe_item)
+        result[key] = safe_items
+    return result or None
+
+
+def _safe_gateway(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    result: dict[str, Any] = {}
+    for key in (
+        "tier",
+        "purpose",
+        "requested_model",
+        "requested_thinking",
+        "ledger_call_id",
+    ):
+        raw = value.get(key)
+        if isinstance(raw, str) and raw.strip():
+            result[key] = raw[:128]
+        elif key == "ledger_call_id" and raw is None:
+            result[key] = None
+    for key in ("attempts", "retries"):
+        raw = value.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            result[key] = raw
+    read_only = value.get("read_only")
+    if isinstance(read_only, bool):
+        result["read_only"] = read_only
+    return result or None
+
+
 def _safe_recommendation(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -317,6 +545,8 @@ def _safe_recommendation(value: Any) -> dict[str, Any] | None:
         "policy_version",
     )
     result = {key: value[key] for key in allowed_keys if key in value}
+    if "policy_citations" in value:
+        result["policy_citations"] = _safe_policy_citations(value.get("policy_citations"))
     return result or None
 
 
@@ -488,6 +718,14 @@ def _summarize_steps(steps: list[Any]) -> list[dict[str, Any]]:
         for key in safe_payload_keys:
             if key in payload:
                 summary[key] = payload[key]
+        if "policy_retrieval" in payload:
+            safe_retrieval = _safe_policy_retrieval(payload.get("policy_retrieval"))
+            if safe_retrieval is not None:
+                summary["policy_retrieval"] = safe_retrieval
+        if "gateway" in payload:
+            safe_gateway = _safe_gateway(payload.get("gateway"))
+            if safe_gateway is not None:
+                summary["gateway"] = safe_gateway
         summaries.append(summary)
     return summaries
 
@@ -787,6 +1025,7 @@ def run_scenario_once(
     check_results: list[dict[str, Any]] = []
     invariant_results: list[dict[str, Any]] = []
     probe_bodies: dict[str, Any] = {}
+    rag_query_results: dict[str, Any] = {}
     approval_card: dict[str, Any] | None = None
     raw_detail: dict[str, Any] = {}
     raw_steps: list[Any] = []
@@ -995,6 +1234,23 @@ def run_scenario_once(
                     "body": probe_body,
                 }
                 probe_bodies[action.id] = probe_body
+            elif isinstance(action, RagQueryAction):
+                rag_payload = {
+                    "question": action.question or scenario.prompt,
+                    "top_k": action.top_k,
+                }
+                response = client.post(
+                    "/api/rag/policy/query",
+                    json=rag_payload,
+                    headers={"X-Demo-User": action.actor},
+                )
+                body = _response_json(response)
+                outcome = {
+                    "status_code": response.status_code,
+                    "body": body,
+                }
+                action_results[action.id] = outcome
+                rag_query_results[action.id] = _safe_rag_query_evidence(outcome)
             check_timeout()
 
         detail: dict[str, Any] = {}
@@ -1135,6 +1391,16 @@ def run_scenario_once(
                 model_provider=model_provider,
                 step_summaries=step_summaries,
             )
+            extracted_policy_citations: list[Any] | None = None
+            for runtime_body in reversed(runtime_bodies):
+                extracted_policy_citations = _policy_citations_from_body(runtime_body)
+                if extracted_policy_citations is not None:
+                    break
+            if extracted_policy_citations is None:
+                extracted_policy_citations = _policy_citations_from_body(detail)
+            runtime_policy_citations = _safe_policy_citations(
+                extracted_policy_citations if extracted_policy_citations is not None else []
+            )
             runtime_evidence = {
                 "steps": step_summaries,
                 "browser_sessions": browser_sessions,
@@ -1154,6 +1420,7 @@ def run_scenario_once(
                     runtime_pause_reason if isinstance(runtime_pause_reason, str) else None
                 ),
                 "recommendation": _safe_recommendation(runtime_recommendation),
+                "policy_citations": runtime_policy_citations,
                 "draft": _safe_draft(runtime_draft),
                 "order": _safe_order(order_obj),
                 "approval": _safe_approval(approval_obj),
@@ -1193,6 +1460,7 @@ def run_scenario_once(
             "fixture_audit": {"items": fixture_items, "chain": fixture_chain},
             "backend_audit": {"items": backend_items, "chain": backend_chain},
             "runtime": runtime_evidence,
+            "rag_queries": rag_query_results,
             "sensitive_scan": sensitive_scan,
         }
         check_results, invariant_results, assertions_passed = (
@@ -1248,6 +1516,7 @@ def run_scenario_once(
         "run": run_evidence,
         "sensitive_scan": sensitive_scan,
         "browser_boundaries": probe_bodies,
+        "rag_queries": rag_query_results,
     }
     return {
         "scenario_id": scenario.id,
@@ -1380,6 +1649,16 @@ def run_ci_evaluation(
                 or real_settings.deepseek_output_price_cny_per_million
             ),
         }
+        embedding_provider_name = real_settings.embedding_provider
+        siliconflow_api_key = real_settings.siliconflow_api_key
+        siliconflow_base_url = real_settings.siliconflow_base_url
+        siliconflow_embedding_model = real_settings.siliconflow_embedding_model
+        dashscope_api_key = real_settings.dashscope_api_key
+        dashscope_base_url = real_settings.dashscope_base_url
+        dashscope_embedding_model = real_settings.dashscope_embedding_model
+        embedding_timeout_seconds = real_settings.embedding_timeout_seconds
+        embedding_cache_max_entries = real_settings.embedding_cache_max_entries
+        rag_min_score = real_settings.rag_min_score
         runner_name = "deepseek_acceptance"
     else:
         real_thinking = "disabled"
@@ -1389,12 +1668,40 @@ def run_ci_evaluation(
             "thinking": "disabled",
             "network_access": False,
         }
+        embedding_provider_name = "fake"
+        siliconflow_api_key = ""
+        siliconflow_base_url = "https://api.siliconflow.cn/v1"
+        siliconflow_embedding_model = "BAAI/bge-m3"
+        dashscope_api_key = ""
+        dashscope_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        dashscope_embedding_model = "text-embedding-v4"
+        embedding_timeout_seconds = 30.0
+        embedding_cache_max_entries = 4096
+        rag_min_score = 0.25
         runner_name = "scripted_slice"
+
+    embedding_dimension: int | None
+    if embedding_provider_name == "fake":
+        embedding_model = "deterministic-hash-v1"
+        embedding_dimension = 384
+    elif embedding_provider_name == "siliconflow":
+        embedding_model = siliconflow_embedding_model
+        embedding_dimension = 1024 if embedding_model == "BAAI/bge-m3" else None
+    else:
+        embedding_model = dashscope_embedding_model
+        embedding_dimension = 1024 if embedding_model == "text-embedding-v4" else None
+    embedding_info: dict[str, Any] = {
+        "provider": embedding_provider_name,
+        "model": embedding_model,
+        "dimension": embedding_dimension,
+    }
 
     environment: dict[str, Any] = {
         "runner": runner_name,
         "model_mode": model_mode,
         "model": model_info,
+        "embedding": embedding_info,
+        "rag_min_score": rag_min_score,
         "runtime_stack": {
             "runtime": "langgraph",
             "browser": "playwright_chromium_headless",
@@ -1449,13 +1756,21 @@ def run_ci_evaluation(
                 # Provider is always injected explicitly; never let the factory
                 # construct a real DeepSeek client from a local .env key.
                 deepseek_api_key="",
-                # M4a embedding/Chroma isolation: CI/Real eval never fetch remote
-                # embeddings or write to the repository data/chroma directory.
-                embedding_provider="fake",
-                siliconflow_api_key="",
-                dashscope_api_key="",
+                # CI keeps explicit fake embedding/empty keys; Real passes the
+                # Settings embedding config in memory so runtime policy citations
+                # use the real embedding provider. Chroma is always a temp dir.
+                embedding_provider=embedding_provider_name,
+                siliconflow_api_key=siliconflow_api_key,
+                siliconflow_base_url=siliconflow_base_url,
+                siliconflow_embedding_model=siliconflow_embedding_model,
+                dashscope_api_key=dashscope_api_key,
+                dashscope_base_url=dashscope_base_url,
+                dashscope_embedding_model=dashscope_embedding_model,
+                embedding_timeout_seconds=embedding_timeout_seconds,
+                embedding_cache_max_entries=embedding_cache_max_entries,
                 chroma_mode="persistent",
                 chroma_persist_dir=temp_chroma_dir,
+                rag_min_score=rag_min_score,
                 deepseek_model=(
                     real_settings.deepseek_model
                     if real_settings is not None

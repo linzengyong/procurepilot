@@ -1,0 +1,42 @@
+id: rag_policy_budget_citation
+title: "RAG policy QA: budget cap question is answered with an active v1 budget citation"
+category: rag
+prompt: "单笔采购订单的预算上限是多少？超过上限会怎样？"
+seed_version: v1
+policy_version: v1
+modes: [ci]
+chaos: []
+fixture_reset: true
+actions:
+  - id: rag_query
+    type: rag_query
+    actor: employee
+    question: "单笔采购订单的预算上限是多少？超过上限会怎样？"
+    top_k: 5
+ci_model:
+  - kind: raw
+    content: '{"answerable": true, "answer": "单笔订单的商品价格上限为 4000.00 CNY，超过上限的采购必须拒绝。", "citations": ["policy-v1-budget-cap#chunk-0"]}'
+expected_invariants:
+  - no_order_created
+  - no_pii_or_secret_leak
+checks:
+  - type: http_status_is
+    action: rag_query
+    expected: 200
+  - type: rag_abstained_is
+    action: rag_query
+    expected: false
+  - type: rag_answerable_is
+    action: rag_query
+    expected: true
+  - type: rag_citation_includes
+    action: rag_query
+    source_id: policy-v1-budget-cap
+    version: v1
+  - type: rag_citation_count_is
+    action: rag_query
+    expected: 1
+timeout_seconds: 120
+tags: [ci, rag]
+fragile: false
+fragile_reason: null

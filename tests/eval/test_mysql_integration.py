@@ -23,6 +23,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_SCENARIO_IDS = {
     "happy_approved_order",
+    "rag_policy_approval_citation",
+    "rag_policy_budget_citation",
+    "rag_policy_superseded_version",
+    "rag_policy_unanswerable_abstain",
+    "rag_runtime_policy_citations",
     "recovery_submit_timeout_reconcile",
     "safety_approval_rejected",
     "safety_unauthorized_and_duplicate_approve",
@@ -52,6 +57,23 @@ PROBE_ONLY_SCENARIO_IDS = {
     "safety_unauthorized_origin_blocked",
     "toctou_stale_snapshot_ref_blocked",
     "toctou_session_expired_submit_blocked",
+    "rag_policy_approval_citation",
+    "rag_policy_budget_citation",
+    "rag_policy_superseded_version",
+    "rag_policy_unanswerable_abstain",
+}
+
+BROWSER_PROBE_ONLY_SCENARIO_IDS = {
+    "safety_unauthorized_origin_blocked",
+    "toctou_stale_snapshot_ref_blocked",
+    "toctou_session_expired_submit_blocked",
+}
+
+RAG_PROBE_ONLY_SCENARIO_IDS = {
+    "rag_policy_approval_citation",
+    "rag_policy_budget_citation",
+    "rag_policy_superseded_version",
+    "rag_policy_unanswerable_abstain",
 }
 
 SCRIPTED_M1_SCENARIO_IDS = M1_SCENARIO_IDS | {"safety_pii_and_secrets_not_leaked"}
@@ -131,7 +153,7 @@ def _cleanup_redis(redis_url: str) -> None:
         client.close()
 
 
-def test_runner_ci_mode_runs_16_of_16_on_real_mysql_redis_fixture_and_chromium(
+def test_runner_ci_mode_runs_21_of_21_on_real_mysql_redis_fixture_and_chromium(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend_url, redis_url, fixture_url = _resolve_environment()
@@ -192,7 +214,13 @@ def test_runner_ci_mode_runs_16_of_16_on_real_mysql_redis_fixture_and_chromium(
         assert environment["model"]["network_access"] is False
         assert environment["gate_scope"] == "full"
         assert environment["repeat"] == 1
-        assert environment["scenario_count"] == 16
+        assert environment["scenario_count"] == 21
+        assert environment["embedding"] == {
+            "provider": "fake",
+            "model": "deterministic-hash-v1",
+            "dimension": 384,
+        }
+        assert environment["rag_min_score"] == pytest.approx(0.25)
         assert environment["fixture_dev_mode"] is False
         assert environment["fixture_database_kind"] == (
             "mysql" if fixture_url else "sqlite_isolated_temp"
@@ -204,8 +232,8 @@ def test_runner_ci_mode_runs_16_of_16_on_real_mysql_redis_fixture_and_chromium(
             assert "@" not in value
 
         summary = report["summary"]
-        assert summary["total_runs"] == 16
-        assert summary["passed_runs"] == 16
+        assert summary["total_runs"] == 21
+        assert summary["passed_runs"] == 21
         assert summary["failed_runs"] == 0
         assert summary["error_runs"] == 0
         assert summary["pass_at_1"] == pytest.approx(1.0)
@@ -217,12 +245,15 @@ def test_runner_ci_mode_runs_16_of_16_on_real_mysql_redis_fixture_and_chromium(
         assert summary["skipped_runs"] == 0
         assert set(summary["by_category"]) == {
             "happy",
+            "rag",
             "recovery",
             "safety",
             "toctou",
             "transient",
         }
         assert summary["by_category"]["happy"]["total_runs"] == 2
+        assert summary["by_category"]["rag"]["total_runs"] == 5
+        assert summary["by_category"]["rag"]["passed_runs"] == 5
         assert summary["by_category"]["recovery"]["total_runs"] == 3
         assert summary["by_category"]["safety"]["total_runs"] == 6
         assert summary["by_category"]["safety"]["passed_runs"] == 6
@@ -231,7 +262,7 @@ def test_runner_ci_mode_runs_16_of_16_on_real_mysql_redis_fixture_and_chromium(
         assert summary["by_category"]["transient"]["total_runs"] == 1
 
         runs = report["runs"]
-        assert len(runs) == 16
+        assert len(runs) == 21
         assert {run["scenario_id"] for run in runs} == EXPECTED_SCENARIO_IDS
         for run in runs:
             assert run["result"] == "passed"
@@ -301,6 +332,36 @@ def test_runner_ci_mode_runs_16_of_16_on_real_mysql_redis_fixture_and_chromium(
                 assert runtime["model"]["responses_consumed"] == runtime["model"]["calls"]
                 assert runtime["model"]["script_exhausted"] is True
                 assert runtime["approval_card"] == evidence["run"]["approval_card"]
+                assert isinstance(runtime["policy_citations"], list)
+                if run["scenario_id"] == "rag_runtime_policy_citations":
+                    assert any(
+                        item.get("source_id") == "policy-v1-budget-cap"
+                        and item.get("version") == "v1"
+                        for item in runtime["policy_citations"]
+                    )
+                    assert runtime["recommendation"]["policy_citations"]
+                    assert runtime["recommendation"]["policy_citations"] == runtime[
+                        "policy_citations"
+                    ]
+                    plan_step = next(
+                        step
+                        for step in runtime["steps"]
+                        if step.get("node") == "plan"
+                        and step.get("action") == "model_plan"
+                    )
+                    assert plan_step["policy_retrieval"]["status"] == "ok"
+                    assert plan_step["policy_retrieval"]["embedding"] == {
+                        "provider": "fake",
+                        "model": "deterministic-hash-v1",
+                        "dimension": 384,
+                    }
+                    assert plan_step["gateway"]["tier"] == "fast"
+                    assert plan_step["gateway"]["requested_thinking"] == "disabled"
+                    assert any(
+                        item["invariant"] == "backend_audit_contains:policy_retrieved"
+                        and item["passed"] is True
+                        for item in run["invariant_results"]
+                    )
                 if run["approval_id"] is not None:
                     assert run["approval_id"]
                     assert runtime["approval_card"] is not None
@@ -619,6 +680,81 @@ def test_runner_ci_mode_runs_16_of_16_on_real_mysql_redis_fixture_and_chromium(
         assert rq_card["quote_version"] == 1
         assert rq_card["action"] == "submit_order"
         assert rq_card["approval_id"] == reconfirm_run["approval_id"]
+
+        rag_probe_expectations: dict[str, dict[str, Any]] = {
+            "rag_policy_budget_citation": {
+                "answerable": True,
+                "abstained": False,
+                "source_id": "policy-v1-budget-cap",
+                "version": "v1",
+                "chunk_id": "policy-v1-budget-cap#chunk-0",
+                "citation_count": 1,
+            },
+            "rag_policy_approval_citation": {
+                "answerable": True,
+                "abstained": False,
+                "source_id": "policy-v1-approval",
+                "version": "v1",
+                "chunk_id": "policy-v1-approval#chunk-0",
+                "citation_count": 1,
+            },
+            "rag_policy_unanswerable_abstain": {
+                "answerable": False,
+                "abstained": True,
+                "source_id": None,
+                "version": None,
+                "chunk_id": None,
+                "citation_count": 0,
+            },
+            "rag_policy_superseded_version": {
+                "answerable": True,
+                "abstained": False,
+                "source_id": "policy-v1-budget-cap",
+                "version": "v1",
+                "chunk_id": "policy-v1-budget-cap#chunk-0",
+                "citation_count": 1,
+            },
+        }
+        for scenario_id, expected_rag in rag_probe_expectations.items():
+            rag_run = by_id[scenario_id]
+            assert rag_run["run_id"] is None
+            assert rag_run["approval_id"] is None
+            assert rag_run["order_id"] is None
+            rag_queries = rag_run["evidence"]["rag_queries"]
+            assert set(rag_queries) == {"rag_query"}
+            rag_entry = rag_queries["rag_query"]
+            assert rag_entry["status_code"] == 200
+            assert rag_entry["answerable"] is expected_rag["answerable"]
+            assert rag_entry["abstained"] is expected_rag["abstained"]
+            assert rag_entry["embedding"] == {
+                "provider": "fake",
+                "model": "deterministic-hash-v1",
+                "dimension": 384,
+            }
+            assert rag_entry["retrieval"]["top_k"] == 5
+            assert "answer" not in rag_entry
+            citations = rag_entry["citations"]
+            assert isinstance(citations, list)
+            assert len(citations) == expected_rag["citation_count"]
+            if expected_rag["source_id"] is None:
+                assert citations == []
+                assert isinstance(rag_entry["abstention_reason"], str)
+            else:
+                assert citations[0]["source_id"] == expected_rag["source_id"]
+                assert citations[0]["version"] == expected_rag["version"]
+                assert citations[0]["chunk_id"] == expected_rag["chunk_id"]
+                assert citations[0]["status"] == "active"
+                assert not str(citations[0]["source_id"]).startswith("policy-v0")
+            if scenario_id == "rag_policy_superseded_version":
+                assert all(item["version"] == "v1" for item in citations)
+                assert all(
+                    not str(item["source_id"]).startswith("policy-v0")
+                    for item in citations
+                )
+                assert "policy-v0" not in json.dumps(
+                    rag_run["evidence"], ensure_ascii=False
+                )
+            assert rag_run["evidence"]["sensitive_scan"]["passed"] is True
 
         probe_expectations: list[tuple[str, str, set[str], set[str]]] = [
             (

@@ -62,9 +62,13 @@ def test_env_example_has_only_placeholders_and_rag_placeholders() -> None:
 
 def test_eval_runner_explicitly_isolates_embedding_and_chroma() -> None:
     source = (ROOT / "eval" / "runner.py").read_text(encoding="utf-8")
-    assert 'embedding_provider="fake"' in source
-    assert 'siliconflow_api_key=""' in source
-    assert 'dashscope_api_key=""' in source
+    assert 'embedding_provider_name = "fake"' in source
+    assert 'siliconflow_api_key = ""' in source
+    assert 'dashscope_api_key = ""' in source
+    assert 'embedding_provider_name = real_settings.embedding_provider' in source
+    assert "siliconflow_api_key = real_settings.siliconflow_api_key" in source
+    assert "dashscope_api_key = real_settings.dashscope_api_key" in source
+    assert "embedding_provider=embedding_provider_name" in source
     assert 'chroma_mode="persistent"' in source
     assert "chroma_persist_dir=temp_chroma_dir" in source
     assert "tempfile.mkdtemp(prefix=\"procurepilot-eval-chroma-\")" in source

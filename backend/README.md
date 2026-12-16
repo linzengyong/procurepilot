@@ -1,4 +1,4 @@
-# ProcurePilot Backend (M1b1 + M1b2 + M2a + M2b + M3a + M3b + M4a + M4b1)
+# ProcurePilot Backend (M1b1 + M1b2 + M2a + M2b + M3a + M3b + M4a + M4b1 + M4b2)
 
 FastAPI 后端核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。M1b2 增补 Redis Lua 原子限流（Finding 2）与 eval CI 集成 runner（见 [eval/README.md](../eval/README.md)、[M1b2 评测摘要](../docs/eval/m1b2-ci-summary.md)）。
 
@@ -10,9 +10,11 @@ M3a 安全核心：LangGraph `interrupt()` 审批 gate + 安全审批卡（`appr
 
 M4a 政策 RAG 基础：`backend/model/embedding.py`（SiliconFlow `BAAI/bge-m3` 主 / DashScope `text-embedding-v4` 备 / 离线 deterministic hash fake；httpx 直连、批量切分、有界重试、线程安全 LRU 缓存、安全错误与 key scrub）；`backend/rag/`（政策 v1 + superseded v0 语料、16 SKU 静态商品语料、确定性切分、Chroma `procurement_policy`/`product_catalog` 向量库、入库/检索/citation、模型/维度 mismatch fail-loud 与重建、SQLite/MySQL 元数据 store）；迁移 `0003_rag_metadata`（`documents`/`chunks`）；`scripts/rebuild_rag_collections.py`、`scripts/real_embedding_probe.py`；`docs/design/rag.md`（见 [M4a handoff](../docs/handoff/M4a.md)）。M4a 不做 gateway/API/runtime 接线/评分场景；M4b（模型调用层 + 政策 QA API/评测 + 5 条 RAG 场景）待做。
 
-M4b1 轻量模型调用层 + 政策 QA API + runtime 政策引用：`backend/gateway/`（档位锁定 `fast/strong -> deepseek-flash disabled/enabled`、超时/有限只读重试、失败注入安全结构化错误、`CallContext/CallBudget`、安全 `UsageLedgerEntry`/`InMemoryUsageLedger`）；`backend/app/usage_ledger.py`（SQLAlchemy 实现）+ 迁移 `0004_usage_ledger`（`llm_usage_ledger`）；`backend/app/model_gateway.py::build_model_call_layer`（默认两 `DeepSeekProvider` `max_retries=0` + SQL ledger；单 provider 注入兼容；shutdown 关闭自有 provider）；`backend/rag/qa.py::PolicyQAService` + `POST /api/rag/policy/query`（lazy 入库、`RAG_MIN_SCORE=0.25` 阈值确定性拒答、grounded 回答、引用校验、fail-closed 拒答、`run_id=null` + `request_id` ledger、502/503 安全映射）；runtime `_node_plan` 政策引用注入/`policy_citations` 写入 `RuntimeState`/`recommendation`/响应/`GET /api/runs/{id}`、step `policy_retrieval`/`gateway` 元数据、audit `policy_retrieved`、降级 `unavailable` 不阻塞；plan 经 gateway `fast/read_only/max_attempts=1` 并每次写 ledger（见 [M4b1 handoff](../docs/handoff/M4b1.md)、`docs/design/rag.md` §9–§11）。**M4b2 仍待做**（10 QA + 3 无依据 RAG 基线评测、5 条 RAG 场景/21 条 CI、Real RAG 验收）；未改既有 16 条场景/合同/ADR/gate 阈值/fixture。
+M4b1 轻量模型调用层 + 政策 QA API + runtime 政策引用：`backend/gateway/`（档位锁定 `fast/strong -> deepseek-flash disabled/enabled`、超时/有限只读重试、失败注入安全结构化错误、`CallContext/CallBudget`、安全 `UsageLedgerEntry`/`InMemoryUsageLedger`）；`backend/app/usage_ledger.py`（SQLAlchemy 实现）+ 迁移 `0004_usage_ledger`（`llm_usage_ledger`）；`backend/app/model_gateway.py::build_model_call_layer`（默认两 `DeepSeekProvider` `max_retries=0` + SQL ledger；单 provider 注入兼容；shutdown 关闭自有 provider）；`backend/rag/qa.py::PolicyQAService` + `POST /api/rag/policy/query`（lazy 入库、`RAG_MIN_SCORE=0.25` 阈值确定性拒答、grounded 回答、引用校验、fail-closed 拒答、`run_id=null` + `request_id` ledger、502/503 安全映射）；runtime `_node_plan` 政策引用注入/`policy_citations` 写入 `RuntimeState`/`recommendation`/响应/`GET /api/runs/{id}`、step `policy_retrieval`/`gateway` 元数据、audit `policy_retrieved`、降级 `unavailable` 不阻塞；plan 经 gateway `fast/read_only/max_attempts=1` 并每次写 ledger（见 [M4b1 handoff](../docs/handoff/M4b1.md)、`docs/design/rag.md` §9–§11）。
 
-明确不在本卡范围：eval 场景/总数 21、RAG QA 基线评测脚本/数据集（M4b2）、完整 30 条/RAG Real Gate（M6b）、多供应商企业网关/流式输出/工具调用网关重写、React/SSE/审批卡 UI（M5）、MCP/n8n；Docker backend/fixture 镜像仍只有 Python 依赖，未安装 Chromium binary（见“限制与后续”）。
+M4b2 RAG QA 基线评测 + RAG eval 场景（M4 完成）：`eval/rag/qa_dataset_v1.json`（10 可回答覆盖全部 10 条 active v1 政策 + 3 条 out_of_scope 无依据；gold chunk/required_facts 校验）；`eval/rag_eval.py` + `python -m eval.run_rag_eval --mode ci|real`（CI 离线真实 PolicyQAService/Chroma/SQLite + hash embedding + `OfflineExtractiveModelProvider`；Real 真实 DeepSeek via gateway fast + 真实 BGE-M3 + 临时 Chroma/SQLite；指标 recall@5/citation accuracy/grounded/abstention、冻结 `real.rag` 阈值、报告 scrub/自检、缺失 key exit 2 不写报告）；`eval/schema.py` 新增 `rag_query` probe-only action 与新 RAG checks；`eval/runner.py` 安全 `rag_queries` 证据、runtime `policy_citations`/step `policy_retrieval`/`gateway` 提取、Real acceptance embedding 配置透传（key 仅内存）；新增 5 条 RAG 场景（总 21 条；既有 16 条未改）；CI 21/21、RAG 基线 CI/Real 达冻结阈值（Real abstention 3/3）、Real acceptance 2/2、RAG/Real 报告无 key/敏感串（见 [M4b2 handoff](../docs/handoff/M4b2.md)、`docs/design/rag.md` §12–§13、`eval/README.md`、`docs/eval/m4-*-summary.md`）。`RAG_MIN_SCORE=0.25` 默认值经 Real 基线实测无需调整；未改合同/ADR/既有安全与评测设计/gate 阈值/fixture。
+
+明确不在当前范围：完整 30 条/RAG Real Gate/pass^k 聚合（M6b）、多供应商企业网关/流式输出/工具调用网关重写、React/SSE/审批卡 UI（M5）、MCP/n8n；Docker backend/fixture 镜像仍只有 Python 依赖，未安装 Chromium binary（见“限制与后续”）。
 
 ## 目录
 
@@ -218,8 +220,11 @@ TEST_DATABASE_URL="mysql+pymysql://procurepilot:procurepilot@127.0.0.1:3306/proc
 TEST_REDIS_URL="redis://127.0.0.1:6379/0" \
 uv run pytest -m mysql -q
 
-# Eval CI 集成（真实 MySQL/Redis + 真实 fixture 应用；详见 eval/README.md）
-uv run python -m eval.run_eval --mode ci --repeat 1
+# Eval CI 集成（21 条；真实 MySQL/Redis + 真实 fixture 应用 + hash embedding；详见 eval/README.md）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m4b2-ci
+
+# RAG QA 基线 CI（完全离线；临时 Chroma/SQLite + hash embedding + 离线回答器）
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m4-rag-ci
 
 # secret scan
 uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)

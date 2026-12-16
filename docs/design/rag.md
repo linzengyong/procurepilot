@@ -1,7 +1,7 @@
-# ProcurePilot 政策 RAG 基础与政策 QA 设计（M4a + M4b1）
+# ProcurePilot 政策 RAG 基础、政策 QA 与 RAG 评测设计（M4a + M4b1 + M4b2）
 
-- 相关：`docs/mvp-contract.md` §7/§9/§11、`docs/adr/0001-tech-stack.md`、`docs/tasks/M4a-policy-rag.md`、`docs/tasks/M4b1-model-gateway-rag-api.md`、`docs/handoff/M4a.md`、`docs/handoff/M4b1.md`
-- 范围：M4a 交付 **EmbeddingProvider + Chroma 向量库 + 政策/商品静态语料 + 切分/入库/检索/引用 + 重建脚本/元数据迁移**；M4b1 交付 **轻量 Model Call Layer（`backend/gateway/`）+ usage ledger/迁移 `0004_usage_ledger` + 政策 QA 服务/API（`POST /api/rag/policy/query`）+ runtime 政策引用/gateway 接线/降级**。**仍不做** RAG QA 基线评测脚本/数据集（10 QA + 3 无依据）、5 条 RAG 场景/21 条 CI（M4b2）、完整 30 条/RAG Real Gate（M6b）、前端/文档上传、多供应商网关/流式/工具调用网关重写。
+- 相关：`docs/mvp-contract.md` §7/§9/§11、`docs/adr/0001-tech-stack.md`、`docs/tasks/M4a-policy-rag.md`、`docs/tasks/M4b1-model-gateway-rag-api.md`、`docs/tasks/M4b2-rag-eval-scenarios.md`、`docs/handoff/M4a.md`、`docs/handoff/M4b1.md`、`docs/handoff/M4b2.md`、`eval/README.md`
+- 范围：M4a 交付 **EmbeddingProvider + Chroma 向量库 + 政策/商品静态语料 + 切分/入库/检索/引用 + 重建脚本/元数据迁移**；M4b1 交付 **轻量 Model Call Layer（`backend/gateway/`）+ usage ledger/迁移 `0004_usage_ledger` + 政策 QA 服务/API（`POST /api/rag/policy/query`）+ runtime 政策引用/gateway 接线/降级**；M4b2 交付 **RAG QA 基线评测（`eval/rag/qa_dataset_v1.json` 10 可回答 + 3 无依据、`eval/rag_eval.py`、`python -m eval.run_rag_eval --mode ci|real`）+ 5 条 RAG eval 场景（总 21 条，既有 16 条不改）+ CI 离线 RAG 基线步骤 + Real RAG/acceptance 实测**。M4 至此完成；**仍不做** 完整 30 条/RAG Real Gate/pass^k 聚合（M6b）、前端/文档上传、多供应商网关/流式/工具调用网关重写。
 
 ## 1. 边界与原则
 
@@ -22,7 +22,7 @@
 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_EMBEDDING_MODEL` | 空 / `https://dashscope.aliyuncs.com/compatible-mode/v1` / `text-embedding-v4` | 备 provider |
 | `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_CACHE_MAX_ENTRIES` | `30` / `4096` | 超时（>0）；LRU 最大条目（≥0，0=不缓存） |
 | `CHROMA_MODE` / `CHROMA_HOST` / `CHROMA_PORT` / `CHROMA_PERSIST_DIR` | `persistent` / `localhost` / `8001` / `./data/chroma` | `persistent` 用 `PersistentClient`；`http` 用 `HttpClient(ssl=False)` 对接 compose `chroma`（profile `m4`） |
-| `RAG_MIN_SCORE` | `0.25`（0..1，有限数） | M4b1 政策 QA 最低检索分数；低于阈值确定性拒答（`no_relevant_policy`），不调用模型、不写 ledger |
+| `RAG_MIN_SCORE` | `0.25`（0..1，有限数） | M4b1 政策 QA 最低检索分数；低于阈值确定性拒答（`no_relevant_policy`），不调用模型、不写 ledger。M4b2 真实 BGE-M3 + DeepSeek 基线与 CI hash 基线在该默认值下均达标（Real 3 条无依据由模型逐条拒答、CI 由阈值拒答），因此**未调整默认值** |
 
 ## 3. Embedding 层（`backend/model/embedding.py`）
 
@@ -101,11 +101,29 @@
 - **降级**：检索/embedding/Chroma/mismatch/策略服务异常一律捕获为安全 error_type（不泄异常消息/密钥），`policy_citations=[]`、step/audit `status="unavailable"`，采购流程继续进入 plan/PolicyEngine/审批/下单；不阻塞业务。
 - **Gateway 调用**：runtime plan 经 `ModelCallLayer.complete(tier="fast", purpose="procurement_plan", read_only=True, run_id=run_id, actor=actor, max_attempts=1, budget=None)`；`max_attempts=1` 保留既有 `runtime_model_error_recover` 的 plan error step → recover → plan ok 语义，不让 gateway 在节点内吞掉可重试错误，也不多耗 scripted provider 队列；每次 plan 调用写 `llm_usage_ledger` 行（run_id/actor/tier/purpose/status/error_type/attempts/tokens/cost/latency），ledger 写失败返回 `model_ledger_error` 并进入既有 recover/fail 语义。runtime 既有窗口预算（steps/tool_calls/tokens/seconds/cost）仍为运行预算权威；gateway `CallBudget` 仅在调用方显式传入时生效，resume 新的预算窗口/重新 observe 语义不变。未注入 gateway 的纯单测 `AgentRuntime(...)` 仍直调 `model_provider.complete`。
 
-## 12. 已知限制
+## 12. RAG QA 基线评测（M4b2）
 
-- hash embedding 仅测试/CI 用，不代表真实语义；RAG 基线评测（10 QA + 3 无依据）与 5 条 RAG 场景/21 条 CI 在 M4b2。
+- **数据集** `eval/rag/qa_dataset_v1.json`：`dataset_version="rag-qa-v1"`、`policy_version="v1"`、`corpus_version="policy-v1"`；10 条 answerable（每条 active v1 政策 1 条，gold chunk 为 `source_id#chunk-0`，`required_facts` 必须出现在 gold chunk 原文）+ 3 条 out_of_scope unanswerable（差旅住宿报销标准、供应商付款账期、办公电脑折旧年限；gold/required 为空、category=`out_of_scope`）。schema `extra="forbid"` fail-loud（未知字段/重复 id/缺字段/列表重复），加载后校验 gold 全部存在且 active v1、覆盖全部 10 条 active 政策、required_facts 命中 gold 原文。
+- **CLI/报告**：`uv run python -m eval.run_rag_eval --mode ci|real [--report-dir PATH] [--dataset PATH]`；默认写 `data/eval-reports/<UTC timestamp>-rag/{report.json,report.md}`。退出码：达标且无错误 0；阈值不达标或执行出错 1（仍写报告）；环境/配置/缺 key/数据集错误 2 且不写报告；报告自检失败 1 且移除报告、不泄 key。
+- **CI 模式**：完全离线、不读 `.env`；`Settings(_env_file=None, embedding_provider="fake", siliconflow_api_key="", dashscope_api_key="", deepseek_api_key="", chroma_mode="persistent", chroma_persist_dir=<temp>)`；真实 `PolicyQAService` + 真实 Chroma `PersistentClient`（临时目录）+ 真实 `create_app`/`TestClient` + 临时 SQLite `RagMetadataStore`/`llm_usage_ledger` + `InMemoryRateLimiter` + `HashingEmbeddingProvider(384)` + `OfflineExtractiveModelProvider`（仅 eval 替身，解析 question/passages 做确定性词法覆盖率匹配，不硬编码题目答案；固定 usage 160/48，成本 `null`，`scripted=true`）。报告显式标注 `runner=rag_eval_offline`、`answerer.provider=offline_extractive`、`embedding.provider=fake`。
+- **Real 模式**：人工执行，不进 CI；经 `Settings(_env_file=ROOT/".env")`（环境变量优先）加载，要求 `DEEPSEEK_API_KEY` 非空且 `EMBEDDING_PROVIDER` 为 `siliconflow`/`dashscope` 且对应 key 非空；否则 exit 2 不写报告（只输出安全字段/类型名）。使用真实 `DeepSeekProvider` + gateway `fast`（`deepseek-flash` disabled）、真实 embedding provider（`BAAI/bge-m3`/备选，带缓存）、真实 Chroma 临时目录、临时 SQLite/ledger，经真实 `POST /api/rag/policy/query` 路径；首次自动批量入库，结束清理临时目录；不写仓库 `data/chroma` 或开发 MySQL。报告 scrub DeepSeek/embedding key/临时 secret/连接密码并做写前/写后敏感串自检。
+- **指标（诚实计算）**：对每题用 `retrieve_policy(question, top_k=5)` 取生产 top-5（不改检索逻辑；Real embedding 缓存命中二次检索）与真实 API 查询结果。`recall@5`（n=10 gold 命中）；`citation_accuracy` = answerable 引用 micro 命中率 `correct/total`，**分母为 0 → 0.0**；`citation_coverage`、`answerable_answered_rate`；`grounded_rate` 用被引用 active chunk 原文拼接包含全部 `required_facts` 的规则判定（不信任模型自述）；`abstention_rate` = unanswerable 中 `answerable=false && abstained=true && citations=[] && answer.strip()==""`；`false_answer_count`（无依据未严格拒答）、`over_refusal_count`（可回答被拒答/未正确回答）。任一题检索/API 非 200/缺字段 → case error、`execution_error_count>0`、gate false（分母固定，不伪造）。
+- **阈值/门禁**：从 `load_gate(DEFAULT_GATE_PATH).real.rag` 读取冻结阈值（recall≥0.8、citation≥0.9、grounded≥0.9、abstention=1.0 且 n_unanswerable≥3），**不改 `eval/gate.yaml`**；报告 `gate` 明确 `scope="rag_baseline"`、`protocol_full_gate_enforced=false`、`passed=thresholds_met and no_execution_errors`、`config={frozen:true, rag:<冻结值>}`。
+- **实测（M4b2）**：CI hash+离线回答器 `recall@5=1.0 / citation_accuracy=1.0 / grounded=1.0 / abstention=1.0（3/3）`；Real BGE-M3+DeepSeek `recall@5=1.0 / citation_accuracy=0.909091 (10/11) / grounded=1.0 / abstention=1.0（3/3，模型逐条 `model_abstained`）`；如实记录于 `docs/eval/m4-rag-{ci,real}-summary.md`。`RAG_MIN_SCORE=0.25` 默认值经实测无需调整。
+
+## 13. RAG eval 场景与 runner 安全证据（M4b2）
+
+- `eval/schema.py`：新增 probe-only `RagQueryAction`（`question?/top_k=5/actor=employee`，仅可在全部为 `rag_query` 的 probe-only 场景；不得与 run/browser_boundary 混用；ci 模式要求 `ci_model` 非空）；新增 checks `rag_abstained_is`/`rag_answerable_is`/`rag_citation_includes`/`rag_citation_count_is`/`rag_citations_all_version_is`/`runtime_policy_citation_includes`（前五类加入 action 引用校验，最后一项无 action）。既有 16 条场景/断言不变。
+- 新增 5 条场景（全部 `category: rag`、`modes: [ci]`、`fragile: false`、`chaos: []`）：`rag_policy_budget_citation`、`rag_policy_approval_citation`、`rag_policy_unanswerable_abstain`（CI hash top_score < 0.25 阈值直接拒答，实际 `abstained=true`）、`rag_policy_superseded_version`（仅 v1 引用、无 v0）、`rag_runtime_policy_citations`（runtime 真实检索预算条款 top_k=3 + 审批下单）。总数 21（happy2/rag5/recovery3/transient1/safety6/toctou4）。
+- `eval/runner.py`：`rag_query` 调真实 `POST /api/rag/policy/query`（不设 run_id/approval，不耗 runtime tokens/cost/tool_calls，HTTP 4xx/5xx 记为 action 结果）；`evidence.rag_queries` 与 `evidence_payload.rag_queries` 仅保留白名单安全字段（citations 安全字段不含 answer 原文/原 prompt），完整响应仍在内部 `action_responses` 供 `sensitive_scan`；runtime `_safe_recommendation` 与 `evidence.runtime.policy_citations` 仅保留 citation 白名单，`_summarize_steps` 增加安全 `policy_retrieval`/`gateway` 白名单；主报告 `metrics` 仍全 `null`、schema/gate 不变；`_clear_backend_tables` 清 ledger 不清 `documents/chunks`。
+- Runner Real 模式把 Settings embedding 配置（provider/base_url/model/key/timeout/cache/rag_min_score，仅内存）传入 `backend_settings` 且 Chroma 用临时目录，使 Real acceptance runtime 政策引用走真实 BGE-M3（embedding key 缺失时仍按既有降级不阻塞采购，真实 RAG CLI 则 fail-loud）；CI 模式保持显式 fake embedding/空 key/临时 Chroma。
+- 安全：`report.json`/`report.md`/控制台/摘要无 key/Bearer/Authorization/eyJ/sk-/approval_token/完整 PII；真实 key 仅经 `Settings`/环境变量加载，不打印/不落盘/不提交。
+
+## 14. 已知限制
+
+- hash embedding 与 `OfflineExtractiveModelProvider` 仅测试/CI 用，不代表真实语义/真实 LLM 能力；Real 基线才使用真实 BGE-M3 + 真实 DeepSeek。
 - 无 rerank/混合检索；检索为 cosine 向量 top-k；无多供应商企业网关/自动跨供应商 fallback/流式输出/工具调用网关重写。
 - 商品 RAG 仅供参考，不含权威价格/库存；价格/库存/政策硬约束以实时观察、报价和 `PolicyEngine` 为准。
-- `eval/gate.yaml` 阈值与 16 条场景未改；compose `chroma` 镜像 tag 对齐 `chromadb 1.5.9`（profile `m4`），backend 容器接线留 M6。
+- `eval/gate.yaml` 阈值、既有 16 条场景与合同/ADR/安全/评测设计文档未改；当前为 21 条场景 + 独立 RAG 基线门禁，完整 30 条/RAG Real Gate/pass^k 聚合在 M6b；compose `chroma` 镜像 tag 对齐 `chromadb 1.5.9`（profile `m4`），backend 容器接线留 M6。
 - Chroma 与 MySQL 元数据无跨存储事务；通过“先校验/后写 Chroma/最后幂等替换 MySQL + 失败补偿删除新建 collection”控制不一致风险，失败时 fail-loud。
-- M4b1 未跑 Real RAG 验收（M4b2/主 Agent）；真实 key 只经 Settings/env，不进日志/报告/ledger/响应。
+- `run_rag_eval` Real 模式与 `run_eval --mode real` 仅人工执行（需外网与真实 key），不进 CI；真实 key 只经 Settings/env，不进日志/报告/ledger/响应。
