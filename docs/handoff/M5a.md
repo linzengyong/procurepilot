@@ -49,3 +49,10 @@
 - 运行图与数据：`src/components/RunGraph.tsx`、`src/domain/roles.ts`、`src/domain/graph.ts`、`src/preview/index.ts`
 - 样式/主题：`src/styles/tokens.css`、`src/styles/global.css`、`src/theme.ts`
 - 测试/守卫/布局：`src/__tests__/*.test.ts(x)`、`scripts/check_frontend_layout.py`、`.github/workflows/ci.yml`、`frontend/package.json`、`frontend/package-lock.json`、`frontend/README.md`
+
+## 主 Agent 复核（2026-12-16）
+
+- Review：核对 `package.json` 精确版本（`npm ls --depth=0` 与锁文件一致，无表外直接依赖）；阅读 `App.tsx`/`domain/roles.ts`/`ApprovalCard.tsx`/`RunGraph.tsx`/`TopBar.tsx`/`theme.ts`/`tokens.css`/`preview/index.ts`、XSS 测试、source guard、布局脚本与 CI diff；确认角色语义与 `backend/app/routes.py` 一致（employee 发起/重新确认、manager 审批、finance 只读）、审批卡全状态与“不执行支付”文案完整、预览数据为静态合成且与后端字段/已验证 M4 数字一致（`sha256:` 地址哈希对齐 `backend/agent/redaction.py`）、无 `dangerouslySetInnerHTML`/网络调用/外链资源、未改后端/合同/ADR/gate/设计文档。
+- 主 Agent 独立验证（HEAD `793716f`）：`npm run typecheck` 通过；`npm run test` **9 files / 48 passed**；`npm run build` 通过（仅 Vite chunk 体积提示）；`uv run python scripts/check_frontend_layout.py` **PASS / exit 0**（1440/1280/1024/768 无页面级横向滚动，仅 3 个本地静态请求）；`uv run ruff check backend/ fixture/ eval/ tests/ scripts/` 通过；`uv run pytest -m "not mysql" -q` **377 passed, 29 deselected**（无回归）；`uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)` exit 0。
+- 观感 review：查看 `data/frontend-review/m5a/` 全部关键截图（空状态/待审批/报价变更/已通过/政策依据/问政策/评测/1024/768）；整体达到现代 Agent 产品气质：浅中性底 + 白卡 + 深青主色 + 琥珀审批卡，层级清楚、无花哨/无图表看板；1024/768 右栏抽屉与左栏 rail 正常。已合并，等待项目所有者对样式观感 review。
+- 结论：M5a 可合并；M5 剩余 M5b（真实 SSE/审批/引用/评测摘要接入）与 M5c（评测真实表格 + 5 场景 + 90 秒 demo + 验收）。
