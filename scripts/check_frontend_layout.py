@@ -1,9 +1,9 @@
-"""M5b frontend layout smoke check with Playwright + Chromium.
+"""M5c frontend layout smoke check with Playwright + Chromium.
 
 Builds the frontend, serves it via ``npm run preview``, mocks every ``/api/**``
 and ``/healthz`` request with Playwright ``page.route`` (JSON + SSE), checks
 page-level overflow and key UI states across desktop/tablet viewports, and
-saves screenshots under ``data/frontend-review/m5b/`` (gitignored).
+saves screenshots under ``data/frontend-review/m5c/`` (gitignored).
 
 No real backend / database / network dependency is used; only local static
 resources from the preview server are allowed.
@@ -30,7 +30,7 @@ from playwright.sync_api import Page, Route, sync_playwright
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = REPO_ROOT / "frontend"
-SCREENSHOT_DIR = REPO_ROOT / "data" / "frontend-review" / "m5b"
+SCREENSHOT_DIR = REPO_ROOT / "data" / "frontend-review" / "m5c"
 SNAPSHOT_FILE = REPO_ROOT / "backend" / "app" / "eval_summary_snapshot.json"
 BASE_URL = "http://127.0.0.1:4173"
 VIEWPORTS: list[tuple[str, int, int]] = [
@@ -731,9 +731,9 @@ def _eval_payload(mode: str, snapshot_file: dict[str, Any]) -> dict[str, Any]:
     if mode == "local":
         generated = "2026-12-16T06:00:00+00:00"
         base_meta = {"source": "local_report", "generated_at": generated}
-        ci_meta = {**base_meta, "report": "m4b2-main-ci"}
+        ci_meta = {**base_meta, "report": "m5c-main-ci"}
         real_meta = {**base_meta, "report": "m4b2-main-real"}
-        rag_meta = {**base_meta, "report": "m4-rag-main-real"}
+        rag_meta = {**base_meta, "report": "m5c-rag-ci"}
         top_source = "local_reports"
         label = "本地最新评测报告"
     else:
@@ -744,7 +744,7 @@ def _eval_payload(mode: str, snapshot_file: dict[str, Any]) -> dict[str, Any]:
         }
         ci_meta = real_meta = rag_meta = meta
         top_source = "snapshot"
-        label = "内置示例快照（M4 已验证结果摘要，本地暂无评测报告）"
+        label = "内置示例快照（已验证结果摘要，本地暂无评测报告）"
     ci = {**ci_meta, "mode": "ci", **snapshot_file["ci"]}
     real = {**real_meta, "mode": "real", **snapshot_file["real"]}
     rag = {**rag_meta, **snapshot_file["rag"]}
@@ -1337,8 +1337,8 @@ def _assert_eval_layout(page: Page, label: str) -> None:
         raise LayoutCheckError(f"{label}: eval view should not render charts (canvas/svg)")
     scenario_rows = page.get_by_test_id("scenario-row").count()
     rag_rows = page.get_by_test_id("rag-row").count()
-    if scenario_rows != 21:
-        raise LayoutCheckError(f"{label}: expected 21 scenario rows, got {scenario_rows}")
+    if scenario_rows != 26:
+        raise LayoutCheckError(f"{label}: expected 26 scenario rows, got {scenario_rows}")
     if rag_rows != 13:
         raise LayoutCheckError(f"{label}: expected 13 RAG rows, got {rag_rows}")
     if "只读 · 无图表" not in eval_view.inner_text():

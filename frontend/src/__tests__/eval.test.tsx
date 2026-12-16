@@ -23,7 +23,7 @@ describe('EvalView real summary', () => {
     api.install();
   });
 
-  it('fetches GET /api/eval/summary with loading state, renders 21 scenario rows and 13 RAG rows without charts', async () => {
+  it('fetches GET /api/eval/summary with loading state, renders 26 scenario rows and 13 RAG rows without charts', async () => {
     let resolveSummary: ((result: { status: number; body: unknown }) => void) | null = null;
     api.evalSummary = new Promise((resolve) => {
       resolveSummary = resolve;
@@ -50,7 +50,7 @@ describe('EvalView real summary', () => {
 
     const summary = within(evalView).getByTestId('eval-summary');
     expect(summary).toHaveTextContent('CI 场景通过');
-    expect(summary).toHaveTextContent('21/21');
+    expect(summary).toHaveTextContent('26/26');
     expect(summary).toHaveTextContent('Real acceptance');
     expect(summary).toHaveTextContent('2/2');
     expect(summary).toHaveTextContent('recall@5');
@@ -62,7 +62,8 @@ describe('EvalView real summary', () => {
     expect(summary).toHaveTextContent('invariant_violations 0');
     expect(summary).toHaveTextContent('scope acceptance_subset');
     expect(summary).toHaveTextContent('BAAI/bge-m3');
-    expect(evalView).toHaveTextContent('M4 已验证结果摘要');
+    expect(evalView).toHaveTextContent('已验证结果摘要');
+    expect(evalView).not.toHaveTextContent('M4 已验证结果摘要');
 
     const source = within(evalView).getByTestId('eval-source');
     expect(source).toHaveTextContent('内置示例快照');
@@ -71,14 +72,19 @@ describe('EvalView real summary', () => {
     expect(source).toHaveTextContent('RAG：内置快照');
 
     const scenarioRows = within(evalView).getAllByTestId('scenario-row');
-    expect(scenarioRows).toHaveLength(21);
+    expect(scenarioRows).toHaveLength(26);
     const scenarioText = scenarioRows.map((row) => row.textContent ?? '').join('\n');
     for (const category of ['happy', 'rag', 'recovery', 'transient', 'safety', 'toctou']) {
       expect(scenarioText).toContain(category);
     }
     expect(scenarioText).toContain('rag_runtime_policy_citations');
     expect(scenarioText).toContain('happy_approved_order');
-    expect(scenarioText).toContain('662 ms');
+    expect(scenarioText).toContain('happy_runtime_starmall_lumen_approve');
+    expect(scenarioText).toContain('happy_runtime_budget_override_approved');
+    expect(scenarioText).toContain('transient_model_parse_error_recover');
+    expect(scenarioText).toContain('transient_model_server_error_recover_approved');
+    expect(scenarioText).toContain('recovery_budget_resume_role_guard_approved');
+    expect(scenarioText).toContain('652 ms');
     expect(scenarioText).toContain('通过');
     expect(scenarioRows[0]).toHaveTextContent('—');
 
@@ -163,7 +169,7 @@ describe('EvalView real summary', () => {
     fireEvent.click(screen.getByTestId('eval-retry'));
     const evalView = await screen.findByTestId('eval-view');
     await within(evalView).findByTestId('eval-summary');
-    expect(within(evalView).getByTestId('eval-summary')).toHaveTextContent('21/21');
+    expect(within(evalView).getByTestId('eval-summary')).toHaveTextContent('26/26');
     expect(api.callsTo('GET', '/api/eval/summary')).toHaveLength(2);
   });
 

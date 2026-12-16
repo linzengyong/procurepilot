@@ -1,19 +1,19 @@
-# ProcurePilot Eval（M4b2）
+# ProcurePilot Eval（M5c）
 
-M4b2 在 M3b 安全/TOCTOU 评测之上补齐 **RAG QA 基线评测** 与 **5 条 RAG 场景**：
+M4b2 在 M3b 安全/TOCTOU 评测之上补齐 **RAG QA 基线评测** 与 **5 条 RAG 场景**；M5c 再新增 **5 条运行/恢复/模型瞬时错误场景**：
 
-- 当前共 **21 条场景**（M1 5 + M2b Runtime 5 + M3b 6 + M4b2 RAG 5），类别分布 happy 2 / **rag 5** / recovery 3 / transient 1 / **safety 6** / **toctou 4**；既有 16 条场景 YAML/断言未修改。
+- 当前共 **26 条场景**（M1 5 + M2b Runtime 5 + M3b 6 + M4b2 RAG 5 + M5c 5），类别分布 happy 4 / **rag 5** / recovery 4 / transient 3 / **safety 6** / **toctou 4**；既有 21 条场景 YAML/断言未修改。
 - RAG QA 基线数据集 `eval/rag/qa_dataset_v1.json`：**10 条可回答 QA（覆盖全部 10 条 active v1 政策）+ 3 条无依据（out_of_scope）**；评测器 `eval/rag_eval.py` + CLI `python -m eval.run_rag_eval --mode ci|real`。
-- CI 集成（真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 headless Chromium + scripted provider + hash embedding + 临时 Chroma，无外网/无真实 key）**21/21**；Real acceptance 既有 2 条 **2/2**（真实 `deepseek-flash` + 真实 BGE-M3 政策引用）；RAG 基线 CI（离线 answerer + hash embedding）与 Real（真实 DeepSeek + 真实 BGE-M3）均按冻结阈值 `eval/gate.yaml` 的 `real.rag` 达标。
-- `eval/gate.yaml` 保持 M2 冻结（`frozen: true`，阈值未改）；完整 30 条/RAG Real Gate 在 M6b。主评测报告的 `metrics` 仍全部为 `null (未采集)`；RAG 指标在独立 RAG 报告，M6 再聚合。
+- CI 集成（真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 headless Chromium + scripted provider + hash embedding + 临时 Chroma，无外网/无真实 key）**26/26**；Real acceptance 既有 2 条 **2/2**（真实 `deepseek-flash` + 真实 BGE-M3 政策引用）；RAG 基线 CI（离线 answerer + hash embedding）与 Real（真实 DeepSeek + 真实 BGE-M3）均按冻结阈值 `eval/gate.yaml` 的 `real.rag` 达标。
+- `eval/gate.yaml` 保持 M2 冻结（`frozen: true`，阈值未改）；快照 `backend/app/eval_summary_snapshot.json` 已同步为 CI 26/26 + Real 2/2 + RAG 13 题（来源标签通用脱敏：“内置示例快照（已验证结果摘要，本地暂无评测报告）”）；完整 30 条/RAG Real Gate 在 M6b。主评测报告的 `metrics` 仍全部为 `null (未采集)`；RAG 指标在独立 RAG 报告，M6 再聚合。
 
-相关：`docs/design/rag.md`、`docs/design/eval-protocol.md`、`docs/design/security-contract.md`、`docs/mvp-contract.md` §9/§11、`docs/eval/m4-{ci,real}-summary.md`、`docs/eval/m4-rag-{ci,real}-summary.md`、`docs/handoff/M4b2.md`、`docs/handoff/M4b1.md`。
+相关：`docs/design/rag.md`、`docs/design/eval-protocol.md`、`docs/design/security-contract.md`、`docs/mvp-contract.md` §9/§11、`docs/eval/m4-{ci,real}-summary.md`、`docs/eval/m4-rag-{ci,real}-summary.md`、`docs/eval/m5-ci-summary.md`、`docs/handoff/M4b2.md`、`docs/handoff/M4b1.md`、`docs/handoff/M5c.md`。
 
 目录：`eval/{schema,loader,checks,runner,report,run_eval,rag_eval,run_rag_eval,sensitive_scan,browser_probes}.py`、`eval/scenarios/*.yaml`、`eval/rag/qa_dataset_v1.json`、`eval/gate.yaml`。
 
-## 16 → 21 对齐说明（不改合同/不篡改既有场景）
+## 16 → 21 → 26 → 30 对齐说明（不改合同/不篡改既有场景）
 
-合同总目标为 30 条（最终 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）。M3b 在既有 10 条之上新增 3 safety + 3 toctou 达到 16 条，是在合同 M3 分布上的诚实超集；M4b2 在 16 条之上新增 5 条 RAG 场景达到 **21 条**（合同 M4 进度目标 20 条 → 实际 21 条），是 M3 16 条诚实超集的延续，未修改合同、未改既有 16 条场景类别/断言。M6 再加 9 条（happy +3、transient +4、recovery +2）恰好达到 30 条合同分布。
+合同总目标为 30 条（最终 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）。M3b 在既有 10 条之上新增 3 safety + 3 toctou 达到 16 条，是在合同 M3 分布上的诚实超集；M4b2 在 16 条之上新增 5 条 RAG 场景达到 **21 条**（合同 M4 进度目标 20 条 → 实际 21 条）；M5c 在 21 条之上新增 5 条运行场景（happy +2、transient +2、recovery +1）达到 **26 条**（happy 4 / rag 5 / recovery 4 / transient 3 / safety 6 / toctou 4），未修改合同、未改既有 21 条场景类别/断言。M6 再 +4 条（happy +1、transient +2、recovery +1）恰好达到 30 条合同分布（happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）。
 
 ## 快速开始
 
@@ -28,18 +28,18 @@ $env:APPROVAL_SIGNING_SECRET='dev-only-approval-secret-change-me'
 $env:FIXTURE_ADMIN_TOKEN='dev-only-change-me'
 docker compose -f infra/docker-compose.yml up -d mysql redis
 
-# CI 集成：真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 Chromium + scripted LLM + hash embedding
+# CI 集成：真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 Chromium + scripted LLM + hash embedding（26 条）
 $env:EVAL_DATABASE_URL='mysql+pymysql://<user>:<password>@127.0.0.1:3306/procurepilot_test?charset=utf8mb4'
 $env:TEST_FIXTURE_DATABASE_URL='mysql+pymysql://<user>:<password>@127.0.0.1:3306/procurepilot_fixture_eval?charset=utf8mb4'
 $env:TEST_REDIS_URL='redis://127.0.0.1:6379/0'
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m4b2-ci
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m5c-main-ci
 
 # RAG QA 基线 CI（完全离线；不读 .env、不联网、不需要 MySQL/Redis/Chromium）
-uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m4-rag-ci
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m5c-rag-ci
 
 # Real 验收（人工执行，不进 CI；经 Settings/.env 加载本地真实 key，绝不打印/写报告）
-uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m4b2-real
-uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m4-rag-real
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m5c-real
+uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m5c-rag-real
 ```
 
 - 报告写到 `--report-dir`（`run_eval` 默认 `data/eval-reports/<UTC timestamp>/`；`run_rag_eval` 默认 `data/eval-reports/<UTC timestamp>-rag`；`data/` 已 gitignore），包含 `report.json` + `report.md`。
@@ -161,9 +161,9 @@ fragile_reason: null
 - 扫描目标：scenario action **显式**配置的 `shipping`/`invoice` PII；runner 已构造的敏感值（每次运行临时 approval 签名 secret、fixture admin token、real 模式真实 DeepSeek/embedding key、连接 URL 密钥等）；密钥/token 形态：JWT-like `eyJ...`、`Bearer <token>`、JSON 字段/赋值 `approval_token`、`sk-<8+>` key-like、`Authorization` 头字段。
 - 正常文本不误报（`sk-` 使用词边界 + 长度，避免 `task-list`/`risk-management`；`Bearer` 需 token-like 长度；普通 `authorization` 单词不命中；`approval_token_action_mismatch` 不算字段/赋值）。
 
-## 21 条场景（`eval/scenarios/`）
+## 26 条场景（`eval/scenarios/`）
 
-全部 `seed_version: v1`、`policy_version: v1`、`fixture_reset: true`、`fragile: false`；既有 16 条类别/断言未改动；新增 5 条 RAG 场景均为 `modes: [ci]`、`chaos: []`、`tags` 含 `ci`/`rag`。
+全部 `seed_version: v1`、`policy_version: v1`、`fixture_reset: true`、`fragile: false`；既有 21 条（M1/M2b/M3b/M4b2）类别/断言未改动；M5c 新增 5 条均为 `modes: [ci]`、`chaos: []`、`tags` 含 `ci`/`runtime`。
 
 | 文件 / id | category | modes | 关键期望 |
 |---|---|---|---|
@@ -188,6 +188,11 @@ fragile_reason: null
 | `rag_policy_unanswerable_abstain` | rag | ci | probe-only `rag_query` 问出差住宿报销标准；CI hash 检索 top score < `RAG_MIN_SCORE` 确定性拒答（或模型拒答）；checks abstained=true/answerable=false/count=0；0 单；敏感扫描通过 |
 | `rag_policy_superseded_version` | rag | ci | probe-only `rag_query` 问旧版 v0 5000 元是否有效/当前上限；scripted raw 回答旧上限失效并引用 v1 预算 chunk；checks 200/answerable/abstained/all version=v1/includes v1/count=1；0 单；不检索/引用 v0；敏感扫描通过 |
 | `rag_runtime_policy_citations` | rag | ci | runtime：agent_run→approve；proposal northshop NS-A1 qty=1；1 单 `awaiting_payment`/`approved`；`backend_audit_contains:policy_retrieved`；`runtime_policy_citation_includes policy-v1-budget-cap/v1`；`step_exists plan/model_plan ok`；`approval_present_is true`；敏感扫描通过 |
+| `happy_runtime_starmall_lumen_approve` | happy | ci | M5c：StarMall `SM-L7` Lumen L7 3899.00 合规采购 agent_run→approve；1 单 `awaiting_payment`/`approved`；审批卡字段 action/requires_approval/reversibility/amount/expected_total/quote_version=1；checkpoints≥6；双链 valid |
+| `happy_runtime_budget_override_approved` | happy | ci | M5c：显式收紧但合法的 budget override（max_steps=12/max_tool_calls=20/max_tokens=5000/max_seconds=120）不触发暂停；NS-A1 3299.00 → approve；1 单；`resume_count=0`；审批卡字段；双链 valid |
+| `transient_model_parse_error_recover` | transient | ci | M5c：首次 raw 非法 JSON → `model_plan error`（model_parse_error）→ `recover ok` → 合规 proposal；`awaiting_approval`/`pending`；0 单/1 draft；`recovery_attempted=1`；双链 valid |
+| `transient_model_server_error_recover_approved` | transient | ci | M5c：首次 error `model_server_error` 503 retryable → recover → 合规 proposal → manager approve；1 单 `awaiting_payment`/`approved`；审批卡字段；双链 valid |
+| `recovery_budget_resume_role_guard_approved` | recovery | ci | M5c：`max_steps=2` 暂停 → manager resume 403 `role_forbidden` → employee resume 200 `resume_count=1` 新窗口重新 observe（observe≥2/sessions=2）→ approve；1 单；checkpoints≥8；`run_paused_budget=1`/`run_resumed=1`；双链 valid |
 
 ## RAG QA 基线评测（`eval/rag_eval.py` + `eval/run_rag_eval.py`）
 
@@ -269,7 +274,7 @@ uv run python -m eval.run_rag_eval --mode ci|real [--report-dir PATH] [--dataset
 
 ## 限制
 
-- 当前 **21 条场景**（合同最终 30 条留待 M6a/M6b）；RAG QA 基线是 10+3 的独立评测，不等同于完整 30 条协议 gate 或 M6b 全量 Real Gate。
+- 当前 **26 条场景**（合同最终 30 条留待 M6a/M6b 再 +4：happy+1/transient+2/recovery+1）；RAG QA 基线是 10+3 的独立评测，不等同于完整 30 条协议 gate 或 M6b 全量 Real Gate。
 - Probe-only RAG 场景仅验证政策 QA API 的回答/拒答/引用与安全属性，不创建 run/订单、不产生 runtime/tokens/tool_calls 指标（保持 `null`）；`rag_runtime_policy_citations` 为 runtime 场景采集真实 tokens/tool_calls。
 - 离线回答器 `OfflineExtractiveModelProvider` 为确定性词法匹配测试替身，不代表真实 LLM 能力；仅用于 `run_rag_eval --mode ci`，不进入 backend 生产路径。hash embedding 仅测试/CI 用；Real 基线才使用真实 BGE-M3 + 真实 DeepSeek。
 - RAG `--mode real` 与 `run_eval --mode real` 仅人工执行（需外网与 `.env` 真实 key），不进 CI；CI 不读取/不调用真实 key。`RAG_MIN_SCORE=0.25` 保持默认（Real 基线与 CI 均达标，未需改默认值）。
@@ -283,9 +288,16 @@ uv run ruff check backend/ fixture/ eval/ tests/ scripts/
 uv run mypy backend/ fixture/ eval/ tests/
 uv run pytest -m "not mysql" -q          # 含 tests/eval 单测 + RAG CI 离线评测 + 真实 Chromium browser probe（无 MySQL/真实 key）
 TEST_DATABASE_URL=... TEST_FIXTURE_DATABASE_URL=... TEST_REDIS_URL=... uv run pytest -m mysql -q
-uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m4-rag-ci
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m5c-rag-ci
+uv run python scripts/check_frontend_e2e.py   # M5c 无 key 真实浏览器端到端验收（临时 SQLite/Chroma + 本地 fixture + Chromium）
 ```
 
+- M5c 新增/更新：
+  - 5 条新场景 YAML（`happy_runtime_starmall_lumen_approve`、`happy_runtime_budget_override_approved`、`transient_model_parse_error_recover`、`transient_model_server_error_recover_approved`、`recovery_budget_resume_role_guard_approved`）；既有 21 条未改；CI 26/26、类别 happy4/rag5/recovery4/transient3/safety6/toctou4。
+  - `tests/eval/test_scenario_loader.py`：26 条/新 5 条静态断言（actor/budget/ci_model raw+error/审批卡字段/角色守卫）、ci/tag ci=26、real 仍 7、类别分布 happy4/rag5/recovery4/transient3/safety6/toctou4。
+  - `tests/eval/test_mysql_integration.py`：真实 MySQL/Redis/fixture/Chromium 运行 `--mode ci` **26/26**、新 5 场景证据（StarMall 金额/审批卡、budget override resume_count=0、model_parse_error/model_server_error recover、manager resume 403+employee resume 200 角色守卫）、26 条报告 `sensitive_scan.passed=true` 且无 key/Bearer/Authorization/eyJ/sk-/approval_token/PII。
+  - `tests/eval/test_eval_checks_report.py`：26 条报告兼容与类别计数。
+  - `backend/app/eval_summary_snapshot.json` 同步 26 场景/13 RAG；来源文案改为“内置示例快照（已验证结果摘要，本地暂无评测报告）”；见 `docs/eval/m5-ci-summary.md`。
 - M4b2 新增/更新：
   - `tests/eval/test_rag_eval.py`：数据集 10+3/gold 活跃/corpus 覆盖/required_facts/schema fail-loud；离线回答器无硬编码映射（改题/改 passages 行为变化）；指标完美/部分/零引用→0.0/错拒答/阈值/执行错误；grounded 规则；报告 scrub/自检；Real 缺 key/配置 exit 2 不写报告；CI 离线不读 `.env`/不联网/threshold/gate/无敏感串；Real 假 transport 走真实 DeepSeekProvider+gateway+真实 embedding 协议+临时 Chroma/SQLite（不联网）与报告 scrub。
   - `tests/eval/test_m4b2_eval_unit.py`：新 checks 通过/失败路径；runner `rag_query` action 200/503 失败响应/无 run/敏感扫描泄露 fail 且不回显原文；runtime `policy_citations`/`recommendation`/steps `policy_retrieval`/`gateway` 白名单提取与 `runtime_policy_citation_includes`。
