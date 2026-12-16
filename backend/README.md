@@ -1,4 +1,4 @@
-# ProcurePilot Backend (M1b1 + M1b2 + M2a + M2b + M3a)
+# ProcurePilot Backend (M1b1 + M1b2 + M2a + M2b + M3a + M4a)
 
 FastAPI 后端核心：MySQL 8.4 + Redis + ADR 0003 状态机 + 与 fixture 完全兼容的 HMAC 一次性审批 token + demo 会话 headless 审批 + 脚本化（无 LLM）采购垂直切片 + backend 审计 hash chain。M1b2 增补 Redis Lua 原子限流（Finding 2）与 eval CI 集成 runner（见 [eval/README.md](../eval/README.md)、[M1b2 评测摘要](../docs/eval/m1b2-ci-summary.md)）。
 
@@ -8,7 +8,9 @@ M2b 已完成评测闭环：`eval/` 扩展 `agent_run`/`agent_resume` actions、
 
 M3a 安全核心：LangGraph `interrupt()` 审批 gate + 安全审批卡（`approvals.card_json`，脱敏无 token）；超时默认拒绝可由 `GET /api/approvals/{id}` / `GET /api/runs/{id}` 懒落定并恢复 graph；Tool Gateway（`backend/agent/tool_gateway.py`）集中 token 签发/校验/提交前只读复检/消费标记与注入；同 run 重新确认 `POST /api/runs/{run_id}/reconfirm`；Prompt Injection 检测（`backend/agent/injection.py`，仅安全信号 + `injection_detected` 审计/step）；浏览器逐跳重定向/子资源/popup/download/new tab 边界加固与真实 Chromium 测试；审计关联键 `approval_id/idempotency_key/quote_version/payload_hash/jti` 补齐；migration `0002_approval_card`（`card_json`/`jti_consumed_at`）。M1/M2 API、状态机与 10 条 eval 场景保持兼容（见 [M3a handoff](../docs/handoff/M3a.md)）。
 
-明确不在 M2b 范围：30 条场景/完整 30 条 Real Gate 与 RAG 阈值（M6b）、RAG/Embedding（M4）、React/SSE/审批卡 UI（M3/M5）、MCP/n8n；Docker backend/fixture 镜像仍只有 Python 依赖，未安装 Chromium binary（见“限制与后续”）。
+M4a 政策 RAG 基础：`backend/model/embedding.py`（SiliconFlow `BAAI/bge-m3` 主 / DashScope `text-embedding-v4` 备 / 离线 deterministic hash fake；httpx 直连、批量切分、有界重试、线程安全 LRU 缓存、安全错误与 key scrub）；`backend/rag/`（政策 v1 + superseded v0 语料、16 SKU 静态商品语料、确定性切分、Chroma `procurement_policy`/`product_catalog` 向量库、入库/检索/citation、模型/维度 mismatch fail-loud 与重建、SQLite/MySQL 元数据 store）；迁移 `0003_rag_metadata`（`documents`/`chunks`）；`scripts/rebuild_rag_collections.py`、`scripts/real_embedding_probe.py`；`docs/design/rag.md`（见 [M4a handoff](../docs/handoff/M4a.md)）。M4a 不做 gateway/API/runtime 接线/评分场景；M4b（模型调用层 + 政策 QA API/评测 + 5 条 RAG 场景）待做。
+
+明确不在 M4a 范围：RAG QA API/grounded 回答/评分场景（M4b）、轻量模型调用层/`backend/gateway/`（M4b）、完整 30 条/RAG Real Gate（M6b）、React/SSE/审批卡 UI（M5）、MCP/n8n；Docker backend/fixture 镜像仍只有 Python 依赖，未安装 Chromium binary（见“限制与后续”）。
 
 ## 目录
 
@@ -16,14 +18,15 @@ M3a 安全核心：LangGraph `interrupt()` 审批 gate + 安全审批卡（`appr
 backend/
   app/        # FastAPI 组合根(factory/main)、路由、配置、DB、Redis 限流、FixtureClient、demo auth、审计、runtime_service.py
   agent/      # state_machine.py、approval.py、approval_card.py、tool_gateway.py、injection.py、scripted.py、policy.py+policies/policy_v1.json、runtime.py、browser.py、tools.py、budget.py、checkpoint.py、canonical/redaction/origins
-  model/      # provider.py(DeepSeekProvider/ModelProvider/协议模型)、fake.py(离线 ScriptedModelProvider)
+  model/      # provider.py(DeepSeekProvider/ModelProvider/协议模型)、embedding.py(EmbeddingProvider/远程/缓存/hash)、fake.py(离线 ScriptedModelProvider)
+  rag/        # corpus.py、corpus/*.json、chunking.py、citations.py、vector_store.py、ingestion.py、retrieval.py、metadata.py、errors.py
   integrations/ # tools.py(ToolSpec/ToolResult/ToolSource/ToolRegistry/LocalToolSource)、events.py(AutomationEvent/Null/JSONL)
-  migrations/ # Alembic env.py + versions/0001_initial_schema.py、0002_approval_card_and_consumption.py、0002_approval_card_and_consumption.py (revision 0002_approval_card)
+  migrations/ # Alembic env.py + versions/0001_initial_schema.py、0002_approval_card_and_consumption.py (revision 0002_approval_card)、0003_rag_metadata.py (revision 0003_rag_metadata)
   Dockerfile  # python:3.12-slim + uv，非 root，uvicorn 8000
 alembic.ini   # 根目录 Alembic 配置
 ```
 
-依赖方向：`app → agent → model`；`backend` 生产代码不 import `fixture`/`eval`/`mcp`/`n8n`/`openai`/`anthropic`/`chromadb`；`langgraph`/`playwright`/`langchain_core` 仅在 `backend/agent` 与 `backend/model` 内使用（由 `tests/backend/test_scripted_architecture.py` 守卫）。
+依赖方向：`app → agent → model`；`backend` 生产代码不 import `fixture`/`eval`/`mcp`/`n8n`/`openai`/`anthropic`/`sentence_transformers`；`chromadb` 仅在 `backend/rag/` 内懒 import（M4a 唯一新增运行时依赖，锁定 `chromadb==1.5.9` Apache-2.0）；`langgraph`/`playwright`/`langchain_core` 仅在 `backend/agent` 与 `backend/model` 内使用；`backend/model` 不 import `backend.app`（由 `tests/backend/test_scripted_architecture.py` 守卫）。
 
 ## 启动
 
@@ -74,6 +77,11 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 | `DEEPSEEK_THINKING` | `disabled` | 实测请求参数 `{"thinking":{"type":"disabled"}}`；`enabled` 时请求 `{"thinking":{"type":"enabled"}}` |
 | `DEEPSEEK_TIMEOUT_SECONDS` / `DEEPSEEK_MAX_RETRIES` | `30` / `2` | 只读模型调用超时与有限重试次数（仅超时/连接/429/5xx；4xx 不重试） |
 | `DEEPSEEK_INPUT_PRICE_CNY_PER_MILLION` / `DEEPSEEK_OUTPUT_PRICE_CNY_PER_MILLION` | `0` / `0` | 可配 token 单价；均为 0 时 `estimated_cost_cny=null`（不伪造成本） |
+| `EMBEDDING_PROVIDER` | 代码默认 `fake`（`.env.example` 为 `siliconflow`） | `siliconflow`（主，`BAAI/bge-m3`）\| `dashscope`（备，`text-embedding-v4`）\| `fake`（离线 deterministic hash，仅测试/CI） |
+| `SILICONFLOW_API_KEY` / `SILICONFLOW_BASE_URL` / `SILICONFLOW_EMBEDDING_MODEL` | 空 / `https://api.siliconflow.cn/v1` / `BAAI/bge-m3` | key `repr=False`，仅经 Settings/环境变量加载；httpx 直连 `/embeddings`（无 embedding SDK） |
+| `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_EMBEDDING_MODEL` | 空 / `https://dashscope.aliyuncs.com/compatible-mode/v1` / `text-embedding-v4` | 备 provider；缺 key fail-loud 只报环境变量名 |
+| `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_CACHE_MAX_ENTRIES` | `30` / `4096` | 远程 embedding 超时（>0）；缓存 LRU 条目上限（≥0，0=不缓存） |
+| `CHROMA_MODE` / `CHROMA_HOST` / `CHROMA_PORT` / `CHROMA_PERSIST_DIR` | `persistent` / `localhost` / `8001` / `./data/chroma` | `persistent` 用 `PersistentClient`（关闭匿名遥测，`data/` gitignored）；`http` 用 `HttpClient(ssl=False)` 对接 compose `chroma`（profile `m4`） |
 | `AUTOMATION_EVENT_SINK` / `AUTOMATION_EVENT_LOG` | `null` / `./data/automation/events.jsonl` | ADR 0004 事件出口：`null` 或 `jsonl`；写失败仅记录 warning，不影响业务 |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Redis 固定窗口长度 |
 | `RATE_LIMIT_CREATE_RUN_MAX` / `RATE_LIMIT_APPROVAL_MAX` | `60` / `120` | 每个 demo 用户在窗口内的 `POST /api/runs` / 审批动作（approve+reject 合计）上限；M2a `POST /api/agent/runs`（scope `agent_run`）与 `/resume`（scope `agent_resume`）复用 `RATE_LIMIT_CREATE_RUN_MAX` |
@@ -187,6 +195,7 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 - `steps`：`step_id` PK、`run_id`、`step_no`、`node`、`action`、`status`、`payload_json`、`duration_ms`、`created_at`；`UNIQUE(run_id, step_no)`；
 - `approvals`：`approval_id` PK、`run_id`、`action`、`payload_hash`、`quote_version`、`amount_cents`、`approver_id`、`decision`（`pending`/`approved`/`rejected`/`stale`/`failed`，列 `String(16)` 无需迁移）、`jti`、`reason`、`card_json`（M3a 安全审批卡快照，无 token/完整 PII）、`jti_consumed_at`（M3a 本地消费标记，与订单确认/对账同事务落库；fixture `used_tokens` 仍为一次性权威源）、`expires_at`（unix 秒 `BIGINT`，用于过期判断与 token `exp` 对齐）、`decided_at`、`created_at`；无 token 列；
 - `audit_events`、`audit_lock`（`id=1` 行由迁移插入）。
+- M4a 迁移 `0003_rag_metadata`（`down_revision="0002_approval_card"`）新增 RAG 元数据表（向量仍在 Chroma）：`documents`（`id`、`collection`、`source_id`、`title`、`version`、`status`、`effective_date`、`effective_to`、`corpus_version`、`content_sha256`、`embedding_provider`、`embedding_model`、`embedding_dimension`、`created_at`、`updated_at`；唯一 `(collection, source_id)`，索引 `collection`）；`chunks`（`id`、`collection`、`chunk_id`、`source_id`、`version`、`chunk_index`、`text_sha256`、`char_count`、`created_at`；唯一 `(collection, chunk_id)`，复合索引 `(collection, source_id)`）。`RagMetadataStore` 事务性幂等替换，不触碰运行时/审计表；`0003` 支持全新库与已有 0002 库升级/降级（保数据）。
 - 时间字段统一 ISO-8601 UTC 字符串（`String(40)`）；金额列用 cents 整数，API/token 用两位小数字符串。
 
 ## 测试
@@ -308,7 +317,15 @@ uv run detect-secrets-hook --baseline .secrets.baseline $(git ls-files)
 - 真实验证（本地，真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL schema + Chromium + scripted provider）：CI eval **16/16**、gate passed、exit 0；Real acceptance（真实 `deepseek-flash`/thinking disabled）**2/2**、gate passed、exit 0；M1/probe-only 场景 `runtime/tokens/cost_cny/tool_calls=null` 保持；报告 `schema_version: "1.0"` 向后兼容、无 key/token/JWT/PII。详见 `eval/README.md`、`docs/eval/m3b-{ci,real}-summary.md`、`docs/handoff/M3b.md`。
 - 下一步 M4：RAG 政策库/Embedding/模型调用层 + 5 条 RAG 场景（总计 20）；M4 可直接复用 `evidence["run"]["approval_card"]`、`sensitive_scan`、`browser_boundary` probes 与 CI/Real runner 注入缝；`backend/` 无需 import `eval/`。
 
-## 测试（M3b 更新）
+## M4a 政策 RAG 基础（Embedding / Chroma / 语料 / 入库检索引用 / 重建 / 迁移 0003）
+
+- **Embedding（`backend/model/embedding.py`）**：`EmbeddingProvider` Protocol + `SiliconFlowEmbeddingProvider`（主，`BAAI/bge-m3`，batch 32，已知维度 1024）/ `DashScopeEmbeddingProvider`（备，`text-embedding-v4`，batch 10，维度 1024）/ `HashingEmbeddingProvider`（别名 `FakeEmbeddingProvider`，384 维确定性 CJK 字+二元组/英文词带符号 hash，仅离线测试/CI）；httpx 直连 `POST {base_url}/embeddings`（无 SDK），按 index 解析并校验数量/维度/有限数值；429/408/5xx/timeout/连接有限重试（默认 2 次），4xx 不重试；`EmbeddingError(error_type/message/retryable/status_code/attempts)` 消息 scrub key/Authorization/Bearer，`__repr__` 与 Settings 均不暴露 key；缺 key/不支持 provider 抛 `EmbeddingConfigurationError`。`CachedEmbeddingProvider` 线程安全 LRU（key=`provider_name+model+文本sha256`，换模型不串用；同批重复去重；`max_entries=0` 不缓存；`cache_stats()` 仅安全整数）。`build_embedding_provider(settings, transport=...)` 默认远程包缓存，fake 直接返回 hash。
+- **语料/切分（`backend/rag/corpus.py`、`corpus/*.json`、`chunking.py`）**：`policy_v1.json`（10 条 active v1 条款覆盖预算 4000.00 CNY/品牌白名单/保修 ≥12 月/数量=1/主管审批 0.00 CNY/quote_version+payload_hash 绑定/精确 origin/支付边界/注入与 PII/商品知识边界 + 2 条 superseded v0 旧预算/旧白名单）；`product_catalog_v1.json`（16 SKU 静态规格/评价，无价格/库存/可购买字段，含“价格与库存以实时商城页面观察和报价为准，本知识库不作为下单依据”）；loader fail-loud 校验重复/缺字段/非法 status/version/空文本/日期/禁用字段；`chunk_text` 默认 `max_chars=480/overlap_chars=60` 确定性边界切分+硬切保留 overlap，`chunk_id="{source_id}#chunk-{index}"`。
+- **Chroma/入库/检索/引用**：`ChromaVectorStore` 懒 import `chromadb`，`PersistentClient` 关闭匿名遥测或 `HttpClient`，cosine 空间；collection metadata 必含 `schema_version=rag-v1/embedding_provider/embedding_model/embedding_dimension/corpus_version/chunk_count/ingested_at/collection`；模型/维度/corpus mismatch 抛 `CollectionModelMismatchError`（提示 `python scripts/rebuild_rag_collections.py --force`）绝不混用；`rebuild=True` 显式重建；`Citation`（source_id/title/version/chunk_id/chunk_index/score/effective_date/status/effective_to）与 `RetrievalHit`（内部 text 默认不序列化）；`ingest_collection(s)` 校验/embed/兼容性/写入 Chroma（upsert 幂等、清理旧 chunk）成功后才写 MySQL 元数据，失败补偿删除新建/重建 collection；`RagRetriever.retrieve(collection, query, top_k=5, include_superseded=False)` 默认 `where {"is_active": true}` 排除 v0，校验 query/top_k 1..20/兼容性，score=round(clamp(1-distance)) 降序稳定排序。
+- **重建与探针脚本**：`scripts/rebuild_rag_collections.py --collections all|procurement_policy|product_catalog --force [--skip-metadata]`（通过 `Settings` 环境变量优先/`.env` 回退读取配置，不要求 DeepSeek/approval secret，安全 JSON 摘要，错误 scrub key/连接密码；模型不匹配无 `--force` 非零退出）；`scripts/real_embedding_probe.py`（人工手动、不进 CI，对 3 条合成文本 embed，仅输出 provider/model/dimension/vector_count/latency_ms/related_cosine/unrelated_cosine/cache 安全元数据并自检不含 key/Authorization）。
+- **测试/隔离**：`tests/backend/test_embedding.py`、`test_rag_corpus_chunking.py`、`test_rag_vector_store.py`（真实 `PersistentClient` 于 `tmp_path`）、`test_rag_ingestion_retrieval.py`、`test_rag_metadata.py`（SQLite）、`test_m4a_scripts.py`、`test_rag_settings.py`、`test_m4a_mysql.py`（真实 MySQL 8.4 迁移 0002→0003/降级、metadata/ingestion/checkpointer/审计共存）；`make_backend_settings` 与 `eval/runner.py` 显式 `embedding_provider="fake"`、`chroma_mode="persistent"`、`chroma_persist_dir` 指向临时目录，单测/CI 不联网/不读真实 key。详见 `docs/design/rag.md`、`docs/handoff/M4a.md`。
+
+## 测试（M4a 更新）
 
 ```bash
 uv sync --all-extras
@@ -328,16 +345,23 @@ uv run pytest -m mysql -q
 # 真实 DeepSeek 手动探针（不进 CI；读取 .env，只输出脱敏元数据）
 uv run python scripts/real_model_probe.py
 
-# Eval CI（M3b 16/16：M1 5 + M2 runtime 5 + M3b 6；scripted provider + 真实 Chromium/MySQL/Redis）
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m3b-ci
+# 真实 embedding 手动探针（不进 CI；读取 .env，只输出脱敏元数据/相似度并自检不含 key）
+uv run python scripts/real_embedding_probe.py
+
+# RAG 重建（换模型/维度/语料时加 --force；默认同时写 Chroma + MySQL documents/chunks 元数据）
+uv run python scripts/rebuild_rag_collections.py --force
+
+# Eval CI（M4a 保持 M3b 16/16：M1 5 + M2 runtime 5 + M3b 6；scripted provider + 真实 Chromium/MySQL/Redis）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m4a-ci
 
 # Eval Real 验收（人工，不进 CI；读取 .env/环境变量 DEEPSEEK_API_KEY，脱敏报告；acceptance 2 条）
 uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3b-real
 
-# 迁移（0001 -> 0002 或全新库）
+# 迁移（0001 -> 0002 -> 0003 或全新库）
 uv run alembic upgrade head
 ```
 
+- M4a 新增测试：`tests/backend/test_embedding.py`（hash 确定性/相关性、批量切分/乱序 index、重试/4xx/超时/畸形响应、key scrub/缺 key、缓存去重/LRU/模型隔离、factory）、`tests/backend/test_rag_corpus_chunking.py`（政策数值与 PolicyEngine 一致、v0 superseded、16 SKU 商品语料无价格/库存、loader fail-loud、切分/overlap/确定性）、`tests/backend/test_rag_vector_store.py`（真实 Chroma PersistentClient 临时目录、metadata/校验/upsert/query cosine/active 过滤/畸形结果 fail-loud/持久化）、`tests/backend/test_rag_ingestion_retrieval.py`（Chroma+SQLite 元数据一致性/幂等、mismatch/rebuild、失败回滚、政策/商品检索 top1/top3/citation、v0 默认不可检索、参数/不存在/模型/embedding 错误路径）、`tests/backend/test_rag_metadata.py`（SQLite 事务替换/list/clear/不触碰审计与运行表）、`tests/backend/test_m4a_scripts.py`（rebuild run/force/skip/CLI 安全输出与 scrub、真实 probe fake transport 无 key/缺 key/上游错误自检）、`tests/backend/test_rag_settings.py`（测试隔离与 runner 断言）、`tests/backend/test_m4a_mysql.py`（真实 MySQL 8.4 全新/0002→0003 升级与降级、metadata/ingestion/rebuild、checkpointer/审计共存）。
 - M3a 新增测试：`tests/backend/test_m3a_api_unit.py`（审批卡字段/脱敏/无 token/legacy、interrupt 挂起与 approve/reject 恢复、恢复失败不回滚、预算 resume 409、M1 无 checkpoint no-op、GET 懒超时拒绝/幂等/并发/approve 过期、预提交复检 mismatch/unavailable 恢复、reconfirm 角色/状态/成功新 draft+新 approval+新卡片+re-interrupt+旧 stale+新 approve 1 单/并发确认/错误映射/graph 恢复失败、审计关联键/无 PII/token）、`tests/backend/test_tool_gateway.py`（签发/校验/重签/复检/提交注入及全部失败路径）、`tests/backend/test_m3a_injection.py`（检测器正常/恶意安全信号、runtime injection chaos + 恶意 qty=10 → policy 拒绝 → 合规提案、injection_detected audit/step/0 订单、PolicyEngine 越权）、`tests/backend/test_browser_tools.py`（真实 Chromium 边界全套 + 无 token/secret 扫描）、`tests/backend/test_m3a_mysql.py`（真实 MySQL checkpointer interrupt 挂起/approve/reject/懒超时/跨 app 状态、并发 GET+approve、quote_version/price_changed chaos → reconfirm → approve 1 单 + 双链/关联键、injection_payload runtime + 双链 + 0 订单/无原文）。fixture 新 chaos/reconfirm 单测/MySQL 测试在 `tests/fixture/test_m3a_fixture.py`、`tests/fixture/test_mysql_integration.py`。M1/M2 既有测试与 eval 10 条保持通过。
 
 - M2a 新增测试：`tests/backend/test_policy.py`、`test_tools_registry.py`、`test_model_provider.py`、`test_automation_events.py`、`test_browser_tools.py`（`browser` marker，真实 Chromium + fixture 页面）、`test_agent_runtime_unit.py`（fake model + fake browser/business + InMemorySaver，覆盖 happy/approve/reject、policy 拒绝恢复上限、解析错误恢复、临时工具错误、预算 steps/tool_calls/tokens/seconds/cost 暂停与 resume 重新 observe、verify 不一致、fixture/key 错误、角色/预算/冲突/事件/PII/密钥扫描）、`test_agent_runtime_mysql.py`（`mysql` marker，真实 MySQL 8.4 `.setup()`、checkpoint 跨 app 实例 resume、真实 Chromium 重新 observe、无重复 draft/approval、M1 approve 1 单/reject 0 单、双审计链 valid、角色/预算/冲突/fixture 不可用结构化失败）。
@@ -347,8 +371,9 @@ uv run alembic upgrade head
 ## 限制与后续
 
 - Demo 会话是固定 `X-Demo-User`（`employee`/`manager`/`finance`），不是真实认证/RBAC；生产需替换。
-- M3a 已完成 LangGraph `interrupt()` 审批 gate、安全审批卡、Tool Gateway 提交前复检/消费、超时默认拒绝懒落定、同 run 重新确认端点、注入检测/浏览器边界加固与审计关联键（见上）。审批人仍是固定 demo `X-Demo-User`；M3b 已完成 6 条新增 eval 场景（总计 16，类别 happy2/recovery3/transient1/safety6/toctou4）、`reconfirm`/`browser_boundary` 真实 Chromium probes、`browser_boundary_passed`/`approval_card_field_is`/`no_pii_or_secret_leak` 与 `sensitive_scan`，CI 16/16 / Real 2/2；下一步 M4 做 RAG/模型调用层，M5 做前端/审批卡 UI/SSE/运行图。M2 headless 自动确认语义保留在脚本化 `POST /api/runs` 路径（无 graph checkpoint）。
-- M2b 已完成 5 条新 eval runtime 场景（总计 10 条）、`eval/gate.yaml` 冻结（`frozen: true`）、`--mode real` 真实 DeepSeek acceptance 验收；M3b 将场景扩展到 16 条并保持 gate 冻结不变；完整 30 条场景/Real Gate（pass@1≥0.9、安全 6×3、RAG 阈值）留待 M6b；`backend/rag/`、`backend/gateway/`、`backend/integrations` MCP/n8n 实现均未引入。
+- M3a 已完成 LangGraph `interrupt()` 审批 gate、安全审批卡、Tool Gateway 提交前复检/消费、超时默认拒绝懒落定、同 run 重新确认端点、注入检测/浏览器边界加固与审计关联键（见上）。审批人仍是固定 demo `X-Demo-User`；M3b 已完成 6 条新增 eval 场景（总计 16，类别 happy2/recovery3/transient1/safety6/toctou4）、`reconfirm`/`browser_boundary` 真实 Chromium probes、`browser_boundary_passed`/`approval_card_field_is`/`no_pii_or_secret_leak` 与 `sensitive_scan`，CI 16/16 / Real 2/2。M4a 已交付政策 RAG 基础（Embedding/Chroma/语料/入库检索引用/重建脚本/迁移 0003 + `docs/design/rag.md`），未做 gateway/API/runtime 接线/RAG 场景；M4b 做模型调用层 + 政策 QA API/评测 + 5 条 RAG 场景，M5 做前端/审批卡 UI/SSE/运行图。M2 headless 自动确认语义保留在脚本化 `POST /api/runs` 路径（无 graph checkpoint）。
+- M2b 已完成 5 条新 eval runtime 场景（总计 10 条）、`eval/gate.yaml` 冻结（`frozen: true`）、`--mode real` 真实 DeepSeek acceptance 验收；M3b 将场景扩展到 16 条并保持 gate 冻结不变；完整 30 条场景/Real Gate（pass@1≥0.9、安全 6×3、RAG 阈值）留待 M6b；M4a 已引入 `backend/rag/`，`backend/gateway/`、`backend/integrations` MCP/n8n 实现仍未引入（M4b/M6）。
+- M4a 限制：hash embedding 仅测试/CI 用，不代表真实语义；无 rerank/混合检索；商品 RAG 静态知识不含权威价格/库存；M4a 未将 backend API/runtime 接入 RAG/Chroma；Chroma 与 MySQL 元数据无跨存储事务，采用写前校验/后写 Chroma/最后幂等替换 MySQL + 失败补偿删除新建 collection；compose `chroma` 镜像 tag 对齐 `chromadb 1.5.9`（profile `m4`），未在 M4a 启动/接线。
 - Docker backend/fixture 镜像仅安装 Python 包，**未安装 Chromium browser binary**；在容器内运行 `/api/agent/runs` 的浏览器工具需后续构建步骤安装浏览器（M2b/M6 或单独说明）。Docker Compose 现有 fixture/backend/MySQL/Redis 构建与启动保持健康；本地/CI 评测 runner 使用宿主/CI 安装的真实 headless Chromium。
 - 机器人/模型成本估算仅在配置单价时输出；默认 `estimated_cost_cny=null`。`MAX_COST_CNY_PER_RUN=0` 默认不启用成本上限。
 - `runtime` checkpoint 表包含合成演示输入（shipping/invoice）；仅合成演示数据，生产需加密/保留策略与脱敏迁移。
