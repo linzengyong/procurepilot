@@ -443,6 +443,66 @@
   color: var(--pp-text-muted);
 }
 
+.statePanel,
+.errorPanel {
+  background: var(--pp-surface);
+  border: 1px solid var(--pp-border);
+  border-radius: var(--pp-radius-lg);
+  box-shadow: var(--pp-shadow-sm);
+  padding: 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.errorPanel {
+  border-color: var(--pp-danger-border);
+}
+
+.loadingTitle,
+.errorTitle {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--pp-text);
+}
+
+.errorText {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--pp-danger);
+  overflow-wrap: anywhere;
+}
+
+.skeletonRow {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 2fr);
+  gap: 12px;
+}
+
+.skeletonBlock,
+.skeletonBlockWide {
+  display: block;
+  height: 64px;
+  border-radius: var(--pp-radius-lg);
+  background: var(--pp-surface-muted);
+}
+
+.retryButton {
+  align-self: flex-start;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: var(--pp-radius-sm);
+  border: none;
+  background: var(--pp-primary);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.retryButton:hover {
+  background: var(--pp-primary-hover);
+}
+
 .footNote {
   font-size: 11px;
   line-height: 1.6;

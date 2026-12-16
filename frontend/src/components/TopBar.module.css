@@ -101,7 +101,7 @@
   flex: none;
 }
 
-.previewBadge {
+.statusBadge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -117,12 +117,42 @@
   flex: none;
 }
 
-.previewDot {
+.statusDot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--pp-amber-bright);
+  background: var(--pp-text-muted);
   flex: none;
+}
+
+.statusSuccess {
+  border-color: var(--pp-success-border);
+  background: var(--pp-success-soft);
+  color: var(--pp-success);
+}
+
+.statusSuccess .statusDot {
+  background: var(--pp-success);
+}
+
+.statusDanger {
+  border-color: var(--pp-danger-border);
+  background: var(--pp-danger-soft);
+  color: var(--pp-danger);
+}
+
+.statusDanger .statusDot {
+  background: var(--pp-danger);
+}
+
+.statusNeutral {
+  border-color: var(--pp-border);
+  background: var(--pp-surface-subtle);
+  color: var(--pp-text-secondary);
+}
+
+.statusNeutral .statusDot {
+  background: var(--pp-amber-bright);
 }
 
 .rightToggle {
@@ -189,7 +219,9 @@
     padding: 0 7px;
   }
 
-  .previewBadge {
+  .statusBadge {
     padding: 0 7px;
+    font-size: 10.5px;
   }
 }
+

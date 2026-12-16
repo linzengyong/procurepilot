@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -52,6 +53,8 @@ def create_app(
     model_call_layer: ModelCallLayer | None = None,
     usage_ledger: UsageLedger | None = None,
     policy_qa_service: PolicyQAService | None = None,
+    run_executor: Executor | None = None,
+    background_runner: Callable[[str, str, dict[str, Any]], Any] | None = None,
 ) -> FastAPI:
     app_settings = settings or Settings()
     app_settings.validate_runtime()
@@ -152,8 +155,18 @@ def create_app(
         browser_session_factory=browser_session_factory,
         model_call_layer=layer,
         policy_qa_service=policy_service,
+        background_runner=background_runner,
     )
     service.runtime_gate = runtime_service
+    owns_run_executor = run_executor is None
+    executor: Executor = (
+        run_executor
+        if run_executor is not None
+        else ThreadPoolExecutor(
+            max_workers=app_settings.async_run_max_workers,
+            thread_name_prefix="procurepilot-run",
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -161,6 +174,18 @@ def create_app(
         try:
             yield
         finally:
+            runtime_service.shutdown_background_jobs(timeout=2.0)
+            shutdown_fn = getattr(executor, "shutdown", None)
+            if callable(shutdown_fn):
+                try:
+                    shutdown_fn(wait=False, cancel_futures=True)
+                except TypeError:
+                    try:
+                        shutdown_fn(wait=False)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
             fixture.close()
             limiter.close()
             checkpointer_handle.close()
@@ -194,6 +219,9 @@ def create_app(
     app.state.policy_qa_service = policy_service
     app.state.embedding_provider = embedding_provider
     app.state.checkpointer_handle = checkpointer_handle
+    app.state.run_executor = executor
+    app.state.background_runner = background_runner
+    app.state.owns_run_executor = owns_run_executor
 
     @app.exception_handler(AppError)
     async def _app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
@@ -265,6 +293,13 @@ def create_app(
         )
 
     app.include_router(
-        create_router(service, app_settings, runtime_service, sink, policy_service)
+        create_router(
+            service,
+            app_settings,
+            runtime_service,
+            sink,
+            policy_service,
+            run_executor=executor,
+        )
     )
     return app

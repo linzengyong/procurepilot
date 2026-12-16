@@ -222,6 +222,18 @@
   line-height: 1.35;
 }
 
+.recentError,
+.recentEmpty {
+  padding: 4px 8px 2px;
+  font-size: 10.5px;
+  color: var(--pp-text-muted);
+  line-height: 1.4;
+}
+
+.recentError {
+  color: var(--pp-danger);
+}
+
 .footerNote {
   margin-top: auto;
   padding: 14px 8px 4px;

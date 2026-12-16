@@ -1,11 +1,12 @@
 import { ApartmentOutlined, CloseOutlined, ReadOutlined } from '@ant-design/icons';
 import { cx } from '../lib/cx';
-import type { GraphTimelineStep, PolicyAskResult, PolicyCitation, RightTab } from '../types';
+import type { DemoRole, GraphTimelineStep, PolicyCitation, RightTab } from '../types';
 import { PolicyPanel } from './PolicyPanel';
 import { RunGraph } from './RunGraph';
 import styles from './RightPanel.module.css';
 
 export interface RightPanelProps {
+  role: DemoRole;
   tab: RightTab;
   open: boolean;
   timeline: GraphTimelineStep[] | null;
@@ -14,10 +15,10 @@ export interface RightPanelProps {
   highlightedCitationId: string | null;
   onTabChange: (tab: RightTab) => void;
   onClose: () => void;
-  resolvePolicyAnswer: (question: string) => PolicyAskResult;
 }
 
 export function RightPanel({
+  role,
   tab,
   open,
   timeline,
@@ -26,7 +27,6 @@ export function RightPanel({
   highlightedCitationId,
   onTabChange,
   onClose,
-  resolvePolicyAnswer,
 }: RightPanelProps) {
   return (
     <aside
@@ -88,9 +88,9 @@ export function RightPanel({
           data-testid="policy-pane"
         >
           <PolicyPanel
+            role={role}
             citations={citations}
             highlightedCitationId={highlightedCitationId}
-            resolveAnswer={resolvePolicyAnswer}
           />
         </div>
       </div>

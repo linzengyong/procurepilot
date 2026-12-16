@@ -33,6 +33,10 @@ export function canReconfirm(role: DemoRole, status: ApprovalStatus): boolean {
   return role === 'employee' && status === 'stale';
 }
 
+export function canResume(role: DemoRole, taskState: string): boolean {
+  return role === 'employee' && taskState === 'paused_budget';
+}
+
 export function createRunHint(role: DemoRole): string | null {
   if (canCreateRun(role)) {
     return null;
@@ -58,4 +62,11 @@ export function reconfirmHint(role: DemoRole, status: ApprovalStatus): string | 
     return null;
   }
   return '仅“员工”可重新确认报价';
+}
+
+export function resumeHint(role: DemoRole, taskState: string): string | null {
+  if (taskState !== 'paused_budget' || canResume(role, taskState)) {
+    return null;
+  }
+  return '仅“员工”可继续执行';
 }

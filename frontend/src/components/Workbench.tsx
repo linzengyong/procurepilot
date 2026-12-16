@@ -3,43 +3,45 @@ import {
   CheckCircleFilled,
   ClockCircleOutlined,
   CloseCircleFilled,
-  ExperimentOutlined,
   InfoCircleOutlined,
   LoadingOutlined,
   PlayCircleOutlined,
+  PlusOutlined,
   SafetyCertificateOutlined,
   UserSwitchOutlined,
 } from '@ant-design/icons';
 import { Bubble, Sender } from '@ant-design/x';
 import { Button } from 'antd';
 import {
-  PREVIEW_DEFAULT_TASK,
-  PREVIEW_PRODUCT,
-  PREVIEW_SCENARIO_ORDER,
-  PREVIEW_SCENARIOS,
-} from '../preview';
-import { canCreateRun, createRunHint } from '../domain/roles';
+  canCreateRun,
+  canResume,
+  createRunHint,
+  resumeHint,
+} from '../domain/roles';
+import { DEFAULT_SAMPLE_TASK } from '../domain/sampleTasks';
+import {
+  buildProgressItems,
+  failedRunMessage,
+  runStateLabel,
+} from '../domain/runView';
 import { cx } from '../lib/cx';
 import type {
+  ActionKind,
   AgentProgressItem,
+  ApprovalView,
+  AuditUiStatus,
   DemoRole,
   PolicyCitation,
-  PreviewApproval,
-  PreviewScenario,
-  PreviewScenarioId,
+  ProductView,
+  RunErrorInfo,
+  RunSnapshot,
+  RunStreamStatus,
+  StepRecord,
 } from '../types';
 import { ApprovalCard } from './ApprovalCard';
 import { RecommendationCard } from './RecommendationCard';
 import { BrandMark } from './TopBar';
 import styles from './Workbench.module.css';
-
-const PREVIEW_STATE_LABELS: Record<PreviewScenarioId, string> = {
-  pending: '待审批',
-  stale: '报价变更',
-  rejected: '已拒绝',
-  expired: '已过期',
-  approved: '已通过',
-};
 
 function progressIcon(tone: AgentProgressItem['tone']) {
   switch (tone) {
@@ -55,11 +57,17 @@ function progressIcon(tone: AgentProgressItem['tone']) {
   }
 }
 
-function progressForStatus(status: PreviewApproval['status']): AgentProgressItem[] {
-  return PREVIEW_SCENARIOS[status].progress;
-}
-
-function EmptyState({ onUseExample }: { onUseExample: () => void }) {
+function EmptyState({
+  role,
+  creating,
+  onUseExample,
+}: {
+  role: DemoRole;
+  creating: boolean;
+  onUseExample: () => void;
+}) {
+  const allowed = canCreateRun(role);
+  const hint = createRunHint(role);
   return (
     <section className={styles.empty} data-testid="empty-state">
       <div className={styles.emptyInner}>
@@ -77,16 +85,25 @@ function EmptyState({ onUseExample }: { onUseExample: () => void }) {
             size="large"
             icon={<PlayCircleOutlined />}
             onClick={onUseExample}
+            disabled={!allowed || creating}
             data-testid="use-example-task"
           >
-            使用示例任务
+            {creating ? '正在创建采购运行…' : '使用示例任务'}
           </Button>
-          <span className={styles.emptyHint}>或点击左侧示例任务，一键查看完整预览流程</span>
+          <span className={styles.emptyHint}>
+            或点击左侧示例任务，将提示词填入输入框
+          </span>
         </div>
+        {hint && (
+          <p className={styles.emptyRoleHint} role="note" data-testid="empty-role-hint">
+            <InfoCircleOutlined aria-hidden="true" />
+            {hint}
+          </p>
+        )}
 
         <div className={styles.exampleCard} data-testid="example-task-card">
           <div className={styles.exampleLabel}>默认示例任务</div>
-          <p className={styles.exampleText}>{PREVIEW_DEFAULT_TASK}</p>
+          <p className={styles.exampleText}>{DEFAULT_SAMPLE_TASK}</p>
           <div className={styles.exampleMeta}>
             预算 ≤ ¥4,000.00 · 数量 1 · 品牌白名单 · 保修 ≥ 12 个月 · 需主管审批
           </div>
@@ -114,12 +131,13 @@ function EmptyState({ onUseExample }: { onUseExample: () => void }) {
 interface ComposerProps {
   role: DemoRole;
   value: string;
+  creating: boolean;
   onChange: (value: string) => void;
   onSend: (value: string) => void;
 }
 
-function Composer({ role, value, onChange, onSend }: ComposerProps) {
-  const disabled = !canCreateRun(role);
+function Composer({ role, value, creating, onChange, onSend }: ComposerProps) {
+  const disabled = !canCreateRun(role) || creating;
   const roleHint = createRunHint(role);
   return (
     <div className={styles.composerDock} data-testid="composer">
@@ -148,7 +166,11 @@ function Composer({ role, value, onChange, onSend }: ComposerProps) {
         <div className={styles.composerMeta}>
           <span>演示环境 · 不执行支付</span>
           <span className={styles.composerMetaRight}>
-            {disabled ? '当前角色只读，无法发送' : 'Enter 发送 · Shift + Enter 换行'}
+            {creating
+              ? '正在创建采购运行…'
+              : disabled
+                ? '当前角色只读，无法发送'
+                : 'Enter 发送 · Shift + Enter 换行'}
           </span>
         </div>
       </div>
@@ -156,100 +178,241 @@ function Composer({ role, value, onChange, onSend }: ComposerProps) {
   );
 }
 
+function BudgetPausedCard({
+  role,
+  run,
+  busy,
+  onResume,
+}: {
+  role: DemoRole;
+  run: RunSnapshot | null;
+  busy: ActionKind | null;
+  onResume: () => void;
+}) {
+  const taskState = run?.task_state ?? 'paused_budget';
+  const hint = resumeHint(role, taskState);
+  const allowed = canResume(role, taskState);
+  const submitting = busy === 'resume';
+  return (
+    <section
+      className={cx(styles.stateCard, styles.budgetCard)}
+      data-testid="budget-paused-card"
+      data-status="paused_budget"
+      aria-label="预算暂停卡"
+    >
+      <header className={styles.stateCardHeader}>
+        <div className={styles.stateCardTitleRow}>
+          <span className={cx(styles.stateCardIcon, styles.stateCardIconAmber)} aria-hidden="true">
+            <ClockCircleOutlined />
+          </span>
+          <div>
+            <div className={styles.stateCardKicker}>安全暂停</div>
+            <h2 className={styles.stateCardTitle}>预算窗口已用尽，已暂停</h2>
+          </div>
+        </div>
+        <span className={cx(styles.statePill, styles.statePillAmber)}>已暂停</span>
+      </header>
+      <div className={styles.stateCardBody}>
+        <p className={styles.stateCardText}>
+          运行在安全点暂停，未创建任何订单。继续执行将开启新的预算窗口并重新观察商城。
+        </p>
+        <div className={styles.stateMetaGrid}>
+          <div className={styles.stateMetaCell}>
+            <span className={styles.stateMetaLabel}>停止原因</span>
+            <span className={cx(styles.stateMetaValue, 'mono')}>
+              {run?.stop_reason ?? 'budget_exhausted'}
+            </span>
+          </div>
+          <div className={styles.stateMetaCell}>
+            <span className={styles.stateMetaLabel}>任务状态</span>
+            <span className={cx(styles.stateMetaValue, 'mono')}>
+              {run?.task_state ?? 'paused_budget'}
+            </span>
+          </div>
+        </div>
+        <div className={styles.stateCardActions}>
+          <Button
+            type="primary"
+            icon={<PlayCircleOutlined />}
+            disabled={!allowed || busy !== null}
+            onClick={onResume}
+            data-testid="resume-button"
+          >
+            {submitting ? '正在继续执行…' : '继续执行'}
+          </Button>
+          {hint && (
+            <p className={styles.stateRoleHint} role="note">
+              <InfoCircleOutlined aria-hidden="true" />
+              {hint}
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function FailedCard({
+  run,
+  error,
+  onNewPurchase,
+}: {
+  run: RunSnapshot | null;
+  error: RunErrorInfo | null;
+  onNewPurchase: () => void;
+}) {
+  return (
+    <section
+      className={cx(styles.stateCard, styles.failedCard)}
+      data-testid="failed-card"
+      data-status="failed"
+      aria-label="运行失败卡"
+    >
+      <header className={styles.stateCardHeader}>
+        <div className={styles.stateCardTitleRow}>
+          <span className={cx(styles.stateCardIcon, styles.stateCardIconDanger)} aria-hidden="true">
+            <CloseCircleFilled />
+          </span>
+          <div>
+            <div className={styles.stateCardKicker}>执行失败</div>
+            <h2 className={styles.stateCardTitle}>运行失败，未创建订单</h2>
+          </div>
+        </div>
+        <span className={cx(styles.statePill, styles.statePillDanger)}>失败</span>
+      </header>
+      <div className={styles.stateCardBody}>
+        <div className={styles.stateErrorBox} role="alert">
+          <div className={styles.stateMetaLabel}>错误说明</div>
+          <p className={styles.stateErrorText}>
+            {failedRunMessage(error, run?.stop_reason ?? null)}
+          </p>
+          <div className={styles.stateErrorMeta}>
+            <span>
+              类型 <span className="mono">{error?.error_type ?? run?.stop_reason ?? 'failed'}</span>
+            </span>
+            <span>
+              可重试：<span className="mono">{error?.retryable ? '是' : '否'}</span>
+            </span>
+          </div>
+        </div>
+        <div className={styles.stateCardActions}>
+          <Button
+            icon={<PlusOutlined />}
+            onClick={onNewPurchase}
+            data-testid="new-purchase-from-result"
+          >
+            新建采购
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export interface WorkbenchProps {
   role: DemoRole;
-  scenario: PreviewScenario | null;
-  approval: PreviewApproval | null;
-  requestText: string;
-  localNotice: string | null;
+  runId: string | null;
+  task: string;
+  run: RunSnapshot | null;
+  steps: StepRecord[];
+  approval: ApprovalView | null;
+  product: ProductView | null;
   citations: PolicyCitation[];
   highlightedCitationId: string | null;
+  streamStatus: RunStreamStatus;
+  runError: RunErrorInfo | null;
+  actionBusy: ActionKind | null;
+  actionError: string | null;
+  createError: string | null;
+  loadError: string | null;
+  creating: boolean;
   composerValue: string;
+  auditStatus: AuditUiStatus;
+  auditCount?: number;
   onComposerChange: (value: string) => void;
   onSend: (value: string) => void;
   onUseExample: () => void;
-  onPreviewStateChange: (id: PreviewScenarioId) => void;
   onApprove: () => void;
   onReject: (reason: string) => void;
   onReconfirm: () => void;
+  onResume: () => void;
   onNewPurchase: () => void;
   onCitationClick: (id: string) => void;
 }
 
 export function Workbench({
   role,
-  scenario,
+  runId,
+  task,
+  run,
+  steps,
   approval,
-  requestText,
-  localNotice,
+  product,
   citations,
   highlightedCitationId,
+  streamStatus,
+  runError,
+  actionBusy,
+  actionError,
+  createError,
+  loadError,
+  creating,
   composerValue,
+  auditStatus,
+  auditCount,
   onComposerChange,
   onSend,
   onUseExample,
-  onPreviewStateChange,
   onApprove,
   onReject,
   onReconfirm,
+  onResume,
   onNewPurchase,
   onCitationClick,
 }: WorkbenchProps) {
-  const active = scenario !== null && approval !== null;
-  const progressItems = active ? progressForStatus(approval.status) : [];
-  const recommendationCitationIds = active
-    ? scenario.citationIds.filter((id) => id !== 'policy-v1-approval')
-    : [];
+  const hasFlow =
+    runId !== null || run !== null || steps.length > 0 || approval !== null;
+  const progressItems = buildProgressItems(run, steps, streamStatus);
+  const requestText = run?.task || task;
+  const errorMessage = createError ?? actionError;
+  const agentStateLabel = run ? runStateLabel(run.task_state) : '连接中';
+  const showLoadErrorState = loadError !== null && run === null && steps.length === 0;
+  const citationIds = citations.map((citation) => citation.id);
 
   return (
     <main className={styles.mainColumn} data-testid="workbench-main">
-      <div className={styles.previewBanner} data-testid="preview-banner">
-        <span className={styles.previewBannerLeft}>
-          <InfoCircleOutlined aria-hidden="true" />
-          <span>
-            <strong>界面预览</strong> · 样式骨架，未连接后端
-          </span>
-        </span>
-        <span className={styles.previewBannerRight}>仅本地状态 · 不发起网络请求</span>
-      </div>
-
       <div className={styles.scrollArea} data-testid="workbench-scroll">
-        {active ? (
-          <section className={styles.flow} data-testid="task-flow" aria-label="采购任务流">
-            <div className={styles.previewStateBar} data-testid="preview-state-bar">
-              <div className={styles.previewStateLabel}>
-                <span className={styles.previewStateTitle}>
-                  <ExperimentOutlined aria-hidden="true" />
-                  本地预览状态
-                </span>
-                <span className={styles.previewStateNote}>仅切换界面观感，不持久化</span>
-              </div>
-              <div className={styles.stateButtons} role="group" aria-label="切换审批预览状态">
-                {PREVIEW_SCENARIO_ORDER.map((id) => {
-                  const isActive = approval.status === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className={cx(styles.stateBtn, isActive && styles.stateBtnActive)}
-                      aria-pressed={isActive}
-                      onClick={() => onPreviewStateChange(id)}
-                      data-testid={`preview-state-${id}`}
-                    >
-                      {PREVIEW_STATE_LABELS[id]}
-                    </button>
-                  );
-                })}
-              </div>
+        {errorMessage && (
+          <div className={styles.actionError} role="alert" data-testid="action-error">
+            <InfoCircleOutlined aria-hidden="true" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
+        {streamStatus === 'reconnecting' && (
+          <div className={styles.reconnectBanner} role="status" data-testid="reconnect-banner">
+            <LoadingOutlined aria-hidden="true" />
+            <span>连接中断，正在从上次事件续传…</span>
+          </div>
+        )}
+
+        {showLoadErrorState ? (
+          <section className={styles.errorState} data-testid="run-error-state" role="alert">
+            <div className={styles.errorStateTitle}>运行无法加载</div>
+            <p className={styles.errorStateText}>{loadError}</p>
+            <div className={styles.errorStateActions}>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={onNewPurchase}
+                data-testid="new-purchase-from-error"
+              >
+                新建采购
+              </Button>
             </div>
-
-            {localNotice && (
-              <div className={styles.localNotice} role="status" data-testid="local-notice">
-                <InfoCircleOutlined aria-hidden="true" />
-                {localNotice}
-              </div>
-            )}
-
+          </section>
+        ) : hasFlow ? (
+          <section className={styles.flow} data-testid="task-flow" aria-label="采购任务流">
             <div className={styles.userRow} data-testid="user-request">
               <div className={styles.userMeta}>你的请求 · 员工</div>
               <Bubble
@@ -267,7 +430,9 @@ export function Workbench({
                   <BrandMark size={20} />
                 </span>
                 <span className={styles.agentName}>ProcurePilot Agent</span>
-                <span className={styles.agentTag}>静态预览</span>
+                <span className={styles.agentTag} data-testid="agent-state-tag">
+                  {agentStateLabel}
+                </span>
               </div>
               <ul className={styles.progressList} aria-label="Agent 进展">
                 {progressItems.map((item) => (
@@ -290,46 +455,55 @@ export function Workbench({
               </ul>
             </div>
 
-            <RecommendationCard
-              product={{
-                ...PREVIEW_PRODUCT,
-                name: approval.productName,
-                sku: approval.sku,
-                merchantId: approval.merchantId,
-                merchantName: approval.merchantName,
-                unitPrice: approval.unitPrice,
-                shippingFee: approval.shippingFee,
-                expectedTotal: approval.expectedTotal,
-                currency: approval.currency,
-                qty: approval.qty,
-                quoteVersion: approval.quoteVersion,
-              }}
-              citations={citations}
-              citationIds={recommendationCitationIds}
-              highlightedCitationId={highlightedCitationId}
-              onCitationClick={onCitationClick}
-            />
+            {product !== null && (
+              <RecommendationCard
+                product={product}
+                citations={citations}
+                citationIds={citationIds}
+                highlightedCitationId={highlightedCitationId}
+                onCitationClick={onCitationClick}
+              />
+            )}
 
-            <ApprovalCard
-              approval={approval}
-              role={role}
-              citations={citations}
-              highlightedCitationId={highlightedCitationId}
-              onApprove={onApprove}
-              onReject={onReject}
-              onReconfirm={onReconfirm}
-              onNewPurchase={onNewPurchase}
-              onCitationClick={onCitationClick}
-            />
+            {run?.task_state === 'paused_budget' ? (
+              <BudgetPausedCard
+                role={role}
+                run={run}
+                busy={actionBusy}
+                onResume={onResume}
+              />
+            ) : run?.task_state === 'failed' ? (
+              <FailedCard
+                run={run}
+                error={runError}
+                onNewPurchase={onNewPurchase}
+              />
+            ) : approval !== null ? (
+              <ApprovalCard
+                approval={approval}
+                role={role}
+                citations={citations}
+                highlightedCitationId={highlightedCitationId}
+                auditStatus={auditStatus}
+                auditCount={auditCount}
+                actionBusy={actionBusy}
+                onApprove={onApprove}
+                onReject={onReject}
+                onReconfirm={onReconfirm}
+                onNewPurchase={onNewPurchase}
+                onCitationClick={onCitationClick}
+              />
+            ) : null}
           </section>
         ) : (
-          <EmptyState onUseExample={onUseExample} />
+          <EmptyState role={role} creating={creating} onUseExample={onUseExample} />
         )}
       </div>
 
       <Composer
         role={role}
         value={composerValue}
+        creating={creating}
         onChange={onComposerChange}
         onSend={onSend}
       />

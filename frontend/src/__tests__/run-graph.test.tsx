@@ -1,15 +1,17 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import App from '../App';
-import { GraphListView, READONLY_FLOW_FLAGS } from '../components/RunGraph';
-import { PREVIEW_SCENARIOS } from '../preview';
+import { GraphListView, READONLY_FLOW_FLAGS, RunGraph } from '../components/RunGraph';
 import { resolveGraphNodes } from '../domain/graph';
+import { buildGraphTimeline } from '../domain/runView';
+import { makePendingSteps, makeStep } from '../test/fixtures';
 import { renderWithProviders } from '../test/utils';
 import type { ResolvedGraphNode } from '../types';
 
 describe('RunGraph (read-only run graph)', () => {
-  it('shows fixed nodes in the empty state and allows node hint inspection', () => {
-    const { container } = renderWithProviders(<App />);
+  it('shows fixed nodes in the empty state, read-only flags and node hint inspection', () => {
+    const { container } = renderWithProviders(
+      <RunGraph timeline={null} hasActiveRun={false} />,
+    );
 
     expect(screen.getByTestId('graph-empty-hint')).toHaveTextContent(
       '固定 LangGraph 流程 · 发起采购后将在这里逐步点亮',
@@ -53,9 +55,9 @@ describe('RunGraph (read-only run graph)', () => {
     expect(screen.getByTestId('run-graph')).toHaveTextContent('只读 · 固定流程');
   });
 
-  it('shows node statuses, durations, detail summaries and replay controls for a pending run', () => {
-    renderWithProviders(<App />);
-    fireEvent.click(screen.getByTestId('use-example-task'));
+  it('shows node statuses, durations, summaries and replay controls from real persisted steps', () => {
+    const timeline = buildGraphTimeline(makePendingSteps());
+    renderWithProviders(<RunGraph timeline={timeline} hasActiveRun />);
 
     expect(screen.getByTestId('replay-step')).toHaveTextContent('步骤 7/7');
     expect(screen.getByTestId('graph-node-observe')).toHaveAttribute('data-status', 'done');
@@ -68,19 +70,20 @@ describe('RunGraph (read-only run graph)', () => {
     expect(screen.getByTestId('graph-node-recover')).toHaveAttribute('data-status', 'pending');
     expect(screen.getByTestId('graph-node-recover')).toHaveTextContent('待执行');
 
+    fireEvent.click(screen.getByTestId('graph-node-approval_gate'));
     const detail = screen.getByTestId('node-detail');
     expect(detail).toHaveTextContent('Approval Gate');
     expect(detail).toHaveTextContent('审批门');
     expect(detail).toHaveTextContent('待审批');
-    expect(detail).toHaveTextContent('interrupt(approval_required)');
-    expect(detail).toHaveTextContent('批准前不会创建订单');
+    expect(detail).toHaveTextContent('approval_gate.request_approval');
+    expect(detail).toHaveTextContent('等待主管审批');
 
     fireEvent.click(screen.getByTestId('graph-node-observe'));
     expect(screen.getByTestId('node-detail')).toHaveTextContent('Observe');
     expect(screen.getByTestId('node-detail')).toHaveTextContent('已完成');
     expect(screen.getByTestId('node-detail')).toHaveTextContent('420 ms');
-    expect(screen.getByTestId('node-detail')).toHaveTextContent('browser.observe × 2');
-    expect(screen.getByTestId('node-detail')).toHaveTextContent('16 个报价');
+    expect(screen.getByTestId('node-detail')).toHaveTextContent('observe.observe_fixture');
+    expect(screen.getByTestId('node-detail')).toHaveTextContent('16 个候选');
 
     fireEvent.click(screen.getByTestId('replay-reset'));
     expect(screen.getByTestId('replay-step')).toHaveTextContent('步骤 0/7');
@@ -101,8 +104,8 @@ describe('RunGraph (read-only run graph)', () => {
   });
 
   it('plays and pauses replay steps with a timer', () => {
-    renderWithProviders(<App />);
-    fireEvent.click(screen.getByTestId('use-example-task'));
+    const timeline = buildGraphTimeline(makePendingSteps());
+    renderWithProviders(<RunGraph timeline={timeline} hasActiveRun />);
     vi.useFakeTimers();
     try {
       fireEvent.click(screen.getByTestId('replay-reset'));
@@ -128,8 +131,8 @@ describe('RunGraph (read-only run graph)', () => {
   });
 
   it('switches to the ordered list fallback view and selects nodes', () => {
-    renderWithProviders(<App />);
-    fireEvent.click(screen.getByTestId('use-example-task'));
+    const timeline = buildGraphTimeline(makePendingSteps());
+    renderWithProviders(<RunGraph timeline={timeline} hasActiveRun />);
 
     fireEvent.click(screen.getByTestId('graph-view-list'));
     expect(screen.getByTestId('graph-view-list')).toHaveAttribute('aria-pressed', 'true');
@@ -139,7 +142,7 @@ describe('RunGraph (read-only run graph)', () => {
     expect(within(list).getByTestId('graph-list-node-observe')).toHaveTextContent('已完成');
     expect(within(list).getByTestId('graph-list-node-observe')).toHaveTextContent('420 ms');
     expect(within(list).getByTestId('graph-list-node-observe')).toHaveTextContent(
-      'browser.observe × 2',
+      'observe.observe_fixture',
     );
     expect(within(list).getByTestId('graph-list-node-approval_gate')).toHaveTextContent(
       '待审批',
@@ -155,10 +158,18 @@ describe('RunGraph (read-only run graph)', () => {
     expect(screen.getByTestId('graph-canvas')).toBeInTheDocument();
   });
 
-  it('renders running, policy-rejected and failed node statuses', () => {
+  it('renders running, paused, policy-rejected and failed node statuses', () => {
+    const timeline = buildGraphTimeline([
+      makeStep(1, {
+        node: 'observe',
+        action: 'budget_pause',
+        status: 'paused_budget',
+        payload: { reason: 'max_steps' },
+      }),
+    ]);
     const base = resolveGraphNodes(
-      PREVIEW_SCENARIOS.pending.timeline,
-      PREVIEW_SCENARIOS.pending.timeline.length,
+      buildGraphTimeline(makePendingSteps()),
+      makePendingSteps().length,
     );
     const nodes: ResolvedGraphNode[] = base.map((node) => {
       if (node.id === 'observe') {
@@ -170,23 +181,36 @@ describe('RunGraph (read-only run graph)', () => {
       if (node.id === 'verify') {
         return { ...node, status: 'failed' };
       }
+      if (node.id === 'finish') {
+        return { ...node, status: 'paused' };
+      }
       return node;
     });
-    renderWithProviders(<GraphListView nodes={nodes} />);
+    renderWithProviders(
+      <>
+        <GraphListView nodes={nodes} />
+        <RunGraph timeline={timeline} hasActiveRun />
+      </>,
+    );
     expect(screen.getByTestId('graph-list-node-observe')).toHaveTextContent('执行中');
     expect(screen.getByTestId('graph-list-node-validate')).toHaveTextContent('政策拒绝');
     expect(screen.getByTestId('graph-list-node-verify')).toHaveTextContent('失败');
+    expect(screen.getByTestId('graph-list-node-finish')).toHaveTextContent('已暂停');
+    expect(screen.getByTestId('graph-node-observe')).toHaveAttribute('data-status', 'paused');
   });
 
   it('exports a standalone list fallback with ordered nodes and summaries', () => {
-    const nodes = resolveGraphNodes(PREVIEW_SCENARIOS.stale.timeline, PREVIEW_SCENARIOS.stale.timeline.length);
-    renderWithProviders(<GraphListView nodes={nodes} currentId="approval_gate" />);
+    const timeline = buildGraphTimeline(makePendingSteps());
+    const nodes = resolveGraphNodes(timeline, timeline.length);
+    renderWithProviders(
+      <GraphListView nodes={nodes} currentId="approval_gate" />,
+    );
     const list = screen.getByTestId('graph-list-view');
     const items = within(list).getAllByRole('button');
     expect(items).toHaveLength(8);
     expect(items[0]).toHaveTextContent('Observe');
     expect(items[6]).toHaveTextContent('Approval Gate');
-    expect(items[6]).toHaveTextContent('待确认');
+    expect(items[6]).toHaveTextContent('待审批');
     expect(items[7]).toHaveTextContent('Recover');
     expect(items[7]).toHaveTextContent('旁路');
   });

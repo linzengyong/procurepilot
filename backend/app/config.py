@@ -87,6 +87,15 @@ class Settings(BaseSettings):
     automation_event_sink: Literal["null", "jsonl"] = "null"
     automation_event_log: str = "./data/automation/events.jsonl"
 
+    # M5b: evaluation summary endpoint scans this fixed root for local report.json files.
+    eval_reports_dir: str = "./data/eval-reports"
+
+    # M5b: bounded async run executor + SSE polling/heartbeat/max stream duration.
+    async_run_max_workers: int = Field(default=2, ge=1, le=8)
+    sse_poll_interval_seconds: float = Field(default=0.5, gt=0, le=60.0)
+    sse_heartbeat_interval_seconds: float = Field(default=15.0, gt=0, le=300.0)
+    sse_max_stream_seconds: float = Field(default=120.0, gt=0, le=3600.0)
+
     @field_validator("deepseek_model")
     @classmethod
     def _validate_deepseek_model(cls, value: str) -> str:
@@ -101,6 +110,17 @@ class Settings(BaseSettings):
     def _validate_rag_min_score(cls, value: float) -> float:
         if value != value or value in {float("inf"), float("-inf")}:
             raise ValueError("RAG_MIN_SCORE must be a finite number in [0, 1]")
+        return value
+
+    @field_validator(
+        "sse_poll_interval_seconds",
+        "sse_heartbeat_interval_seconds",
+        "sse_max_stream_seconds",
+    )
+    @classmethod
+    def _validate_sse_seconds(cls, value: float) -> float:
+        if value != value or value in {float("inf"), float("-inf")}:
+            raise ValueError("SSE timing settings must be finite positive numbers")
         return value
 
     def resolved_database_url(self) -> str:

@@ -6,17 +6,20 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Tooltip } from 'antd';
-import { PREVIEW_RECENT_RUNS, PREVIEW_SAMPLE_TASKS } from '../preview';
+import { SAMPLE_TASKS } from '../domain/sampleTasks';
 import { cx } from '../lib/cx';
-import type { PreviewScenarioId } from '../types';
+import type { RecentRunView } from '../types';
 import styles from './LeftSidebar.module.css';
 
 export interface LeftSidebarProps {
   collapsed: boolean;
-  activeScenarioId: PreviewScenarioId | null;
+  activeRunId: string | null;
+  recentRuns: RecentRunView[];
+  recentRunsStatus: 'loading' | 'ready' | 'error';
   onToggleCollapsed: () => void;
   onNewPurchase: () => void;
-  onSelectScenario: (id: PreviewScenarioId) => void;
+  onFillSampleTask: (prompt: string) => void;
+  onSelectRecentRun: (runId: string) => void;
 }
 
 function toneClass(tone: 'amber' | 'red' | 'green' | 'neutral'): string {
@@ -34,10 +37,13 @@ function toneClass(tone: 'amber' | 'red' | 'green' | 'neutral'): string {
 
 export function LeftSidebar({
   collapsed,
-  activeScenarioId,
+  activeRunId,
+  recentRuns,
+  recentRunsStatus,
   onToggleCollapsed,
   onNewPurchase,
-  onSelectScenario,
+  onFillSampleTask,
+  onSelectRecentRun,
 }: LeftSidebarProps) {
   const collapseLabel = collapsed ? '展开左栏' : '收起左栏';
   return (
@@ -80,13 +86,13 @@ export function LeftSidebar({
           <span className={styles.sidebarLabel}>示例任务</span>
         </div>
         <ul className={styles.list}>
-          {PREVIEW_SAMPLE_TASKS.map((task) => (
+          {SAMPLE_TASKS.map((task) => (
             <li key={task.id}>
               <Tooltip title={`${task.title} · ${task.hint}`} placement="right">
                 <button
                   type="button"
-                  className={cx(styles.sampleItem, activeScenarioId === task.id && styles.sampleActive)}
-                  onClick={() => onSelectScenario(task.id)}
+                  className={styles.sampleItem}
+                  onClick={() => onFillSampleTask(task.prompt)}
                   aria-label={`示例任务：${task.title}`}
                   data-testid={`sample-task-${task.id}`}
                 >
@@ -108,19 +114,37 @@ export function LeftSidebar({
         <div className={styles.sectionTitle}>
           <span className={styles.sidebarLabel}>最近运行</span>
         </div>
+        {recentRunsStatus === 'error' && (
+          <div className={styles.recentError} role="status" data-testid="recent-runs-error">
+            <span className={styles.sidebarLabel}>最近运行加载失败</span>
+          </div>
+        )}
+        {recentRunsStatus === 'loading' && recentRuns.length === 0 && (
+          <div className={styles.recentEmpty} data-testid="recent-runs-loading">
+            <span className={styles.sidebarLabel}>加载中…</span>
+          </div>
+        )}
+        {recentRunsStatus === 'ready' && recentRuns.length === 0 && (
+          <div className={styles.recentEmpty} data-testid="recent-runs-empty">
+            <span className={styles.sidebarLabel}>暂无运行记录</span>
+          </div>
+        )}
         <ul className={styles.list}>
-          {PREVIEW_RECENT_RUNS.map((run) => {
-            const active = activeScenarioId === run.id;
+          {recentRuns.map((run) => {
+            const active = activeRunId === run.runId;
             return (
-              <li key={run.id}>
-                <Tooltip title={`${run.title} · ${run.statusLabel} · ${run.timeLabel}`} placement="right">
+              <li key={run.runId}>
+                <Tooltip
+                  title={`${run.title} · ${run.statusLabel} · ${run.timeLabel}`}
+                  placement="right"
+                >
                   <button
                     type="button"
                     className={cx(styles.runItem, active && styles.runActive)}
-                    onClick={() => onSelectScenario(run.id)}
+                    onClick={() => onSelectRecentRun(run.runId)}
                     aria-label={`${run.title}，${run.statusLabel}，${run.timeLabel}`}
                     aria-current={active ? 'true' : undefined}
-                    data-testid={`recent-run-${run.id}`}
+                    data-testid={`recent-run-${run.runId}`}
                   >
                     <span
                       className={cx(styles.statusDot, toneClass(run.statusTone))}
@@ -142,7 +166,7 @@ export function LeftSidebar({
 
       <div className={styles.footerNote}>
         <FileTextOutlined />
-        <span className={styles.sidebarLabel}>静态预览 · 无后端连接</span>
+        <span className={styles.sidebarLabel}>受控采购 · 不执行支付</span>
       </div>
     </aside>
   );
