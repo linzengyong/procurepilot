@@ -20,8 +20,14 @@ from eval.schema import (
     FixtureAuditContainsCheck,
     FixtureAuditCountIsCheck,
     HttpStatusIsCheck,
+    RagAbstainedIsCheck,
+    RagAnswerableIsCheck,
+    RagCitationCountIsCheck,
+    RagCitationIncludesCheck,
+    RagCitationsAllVersionIsCheck,
     ReplayedIsCheck,
     ResumeCountIsCheck,
+    RuntimePolicyCitationIncludesCheck,
     Scenario,
     StepExistsCheck,
     StopReasonIsCheck,
@@ -338,6 +344,118 @@ def evaluate_check(check: Check, evidence: Evidence) -> dict[str, Any]:
             passed=passed,
             expected=expected,
             actual=actual,
+        )
+
+    if isinstance(check, RagAbstainedIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        actual = body.get("abstained")
+        passed = isinstance(actual, bool) and actual == check.expected
+        return _check_result(
+            check.type,
+            passed=passed,
+            expected=check.expected,
+            actual=actual,
+            action=check.action,
+        )
+
+    if isinstance(check, RagAnswerableIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        actual = body.get("answerable")
+        passed = isinstance(actual, bool) and actual == check.expected
+        return _check_result(
+            check.type,
+            passed=passed,
+            expected=check.expected,
+            actual=actual,
+            action=check.action,
+        )
+
+    if isinstance(check, RagCitationIncludesCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        citations = body.get("citations")
+        matched = False
+        citation_actual: Any = None
+        if isinstance(citations, list):
+            matched = any(
+                isinstance(item, dict)
+                and item.get("source_id") == check.source_id
+                and item.get("version") == check.version
+                and (check.chunk_id is None or item.get("chunk_id") == check.chunk_id)
+                for item in citations
+            )
+            citation_actual = matched
+        return _check_result(
+            check.type,
+            passed=isinstance(citations, list) and matched,
+            expected={
+                "source_id": check.source_id,
+                "version": check.version,
+                "chunk_id": check.chunk_id,
+            },
+            actual=citation_actual,
+            action=check.action,
+        )
+
+    if isinstance(check, RagCitationCountIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        citations = body.get("citations")
+        count_actual: int | None = len(citations) if isinstance(citations, list) else None
+        return _check_result(
+            check.type,
+            passed=isinstance(citations, list) and count_actual == check.expected,
+            expected=check.expected,
+            actual=count_actual,
+            action=check.action,
+        )
+
+    if isinstance(check, RagCitationsAllVersionIsCheck):
+        outcome = _action_outcome(evidence, check.action)
+        body = _as_dict(outcome.get("body"))
+        citations = body.get("citations")
+        versions: list[Any] | None = None
+        if isinstance(citations, list):
+            versions = [
+                item.get("version") if isinstance(item, dict) else None
+                for item in citations
+            ]
+        passed = (
+            isinstance(citations, list)
+            and len(citations) > 0
+            and all(
+                isinstance(item, dict) and item.get("version") == check.expected
+                for item in citations
+            )
+        )
+        return _check_result(
+            check.type,
+            passed=passed,
+            expected=check.expected,
+            actual=versions,
+            action=check.action,
+        )
+
+    if isinstance(check, RuntimePolicyCitationIncludesCheck):
+        runtime = _runtime_info(evidence)
+        citations = runtime.get("policy_citations")
+        matched = False
+        runtime_actual: Any = None
+        if isinstance(citations, list):
+            matched = any(
+                isinstance(item, dict)
+                and item.get("source_id") == check.source_id
+                and item.get("version") == check.version
+                for item in citations
+            )
+            runtime_actual = matched
+        return _check_result(
+            check.type,
+            passed=isinstance(citations, list) and matched,
+            expected={"source_id": check.source_id, "version": check.version},
+            actual=runtime_actual,
         )
 
     raise ValueError(f"unsupported check: {type(check).__name__}")

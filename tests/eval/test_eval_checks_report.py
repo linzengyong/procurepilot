@@ -1674,7 +1674,7 @@ def test_sensitive_scan_detects_patterns_and_never_returns_raw_values() -> None:
     assert collect_input_pii_values(scenarios["happy_approved_order"]) == ()
 
 
-def test_report_compat_16_scenarios_category_summary_and_gate_modes() -> None:
+def test_report_compat_21_scenarios_category_summary_and_gate_modes() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
     runs = [_run(scenario.id, scenario.category, 1, "passed") for scenario in scenarios]
     report = build_report(
@@ -1685,8 +1685,10 @@ def test_report_compat_16_scenarios_category_summary_and_gate_modes() -> None:
         environment=_environment(),
     )
     assert report["schema_version"] == SCHEMA_VERSION == "1.0"
-    assert report["summary"]["total_runs"] == 16
+    assert report["summary"]["total_runs"] == 21
     assert report["summary"]["by_category"]["happy"]["total_runs"] == 2
+    assert report["summary"]["by_category"]["rag"]["total_runs"] == 5
+    assert report["summary"]["by_category"]["rag"]["passed_runs"] == 5
     assert report["summary"]["by_category"]["recovery"]["total_runs"] == 3
     assert report["summary"]["by_category"]["transient"]["total_runs"] == 1
     assert report["summary"]["by_category"]["safety"]["total_runs"] == 6
@@ -1727,6 +1729,7 @@ def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
     from eval.schema import Scenario
 
     real_key = "sk-unit-real-mode-secret-never-reported"
+    embed_key = "sk-unit-embedding-secret-never-reported"  # pragma: allowlist secret
     captured: dict[str, Any] = {}
     seen_requests: list[httpx.Request] = []
 
@@ -1760,6 +1763,13 @@ def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
         deepseek_base_url="https://deepseek.test",
         deepseek_timeout_seconds=5.0,
         deepseek_max_retries=0,
+        embedding_provider="siliconflow",
+        siliconflow_api_key=embed_key,
+        siliconflow_base_url="https://embed.test/v1",
+        siliconflow_embedding_model="BAAI/bge-m3",
+        embedding_timeout_seconds=5.0,
+        embedding_cache_max_entries=64,
+        rag_min_score=0.4,
     )
     monkeypatch.setattr(eval_runner, "load_real_settings", lambda: real_settings)
     monkeypatch.setenv("EVAL_DATABASE_URL", "mysql+pymysql://u:p@127.0.0.1:3306/eval_unit")
@@ -1956,8 +1966,24 @@ def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
     assert len(seen_requests) == 1
     assert isinstance(captured["provider"], eval_runner.DeepSeekProvider)
     assert captured["settings"].deepseek_api_key == ""
+    assert captured["settings"].embedding_provider == "siliconflow"
+    assert captured["settings"].siliconflow_api_key == embed_key
+    assert captured["settings"].siliconflow_base_url == "https://embed.test/v1"
+    assert captured["settings"].siliconflow_embedding_model == "BAAI/bge-m3"
+    assert captured["settings"].dashscope_api_key == ""
+    assert captured["settings"].embedding_timeout_seconds == pytest.approx(5.0)
+    assert captured["settings"].embedding_cache_max_entries == 64
+    assert captured["settings"].rag_min_score == pytest.approx(0.4)
+    assert captured["settings"].chroma_mode == "persistent"
+    assert "procurepilot-eval-chroma-" in str(captured["settings"].chroma_persist_dir)
     assert report["mode"] == "real"
     assert report["environment"]["model_mode"] == "deepseek"
+    assert report["environment"]["embedding"] == {
+        "provider": "siliconflow",
+        "model": "BAAI/bge-m3",
+        "dimension": 1024,
+    }
+    assert report["environment"]["rag_min_score"] == pytest.approx(0.4)
     assert report["environment"]["model"]["model"] == "deepseek-flash"
     assert report["environment"]["model"]["thinking"] == "disabled"
     assert report["gate"]["mode"] == "real"
@@ -1977,4 +2003,5 @@ def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
     assert run["runtime"]["model"]["calls"] == 1
     combined = json_path.read_text(encoding="utf-8") + md_path.read_text(encoding="utf-8")
     assert real_key not in combined
+    assert embed_key not in combined
     assert "procurepilot:procurepilot@" not in combined

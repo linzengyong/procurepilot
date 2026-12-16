@@ -71,6 +71,11 @@ EXPECTED_INITIAL_SCENARIOS: dict[str, str] = {
 
 EXPECTED_ALL_SCENARIOS: dict[str, str] = {
     **EXPECTED_INITIAL_SCENARIOS,
+    "rag_policy_approval_citation": "rag",
+    "rag_policy_budget_citation": "rag",
+    "rag_policy_superseded_version": "rag",
+    "rag_policy_unanswerable_abstain": "rag",
+    "rag_runtime_policy_citations": "rag",
     "runtime_happy_browser_recommend": "happy",
     "runtime_policy_reject_recover_to_compliant": "safety",
     "runtime_budget_paused_budget": "recovery",
@@ -85,6 +90,7 @@ EXPECTED_ALL_SCENARIOS: dict[str, str] = {
 }
 
 EXPECTED_RUNTIME_SCENARIO_MODES: dict[str, set[str]] = {
+    "rag_runtime_policy_citations": {"ci"},
     "runtime_happy_browser_recommend": {"ci", "real"},
     "runtime_policy_reject_recover_to_compliant": {"ci"},
     "runtime_budget_paused_budget": {"ci"},
@@ -109,10 +115,25 @@ EXPECTED_PROBE_ONLY_SCENARIO_IDS = {
     "toctou_session_expired_submit_blocked",
 }
 
+EXPECTED_NEW_RAG_SCENARIO_IDS = {
+    "rag_policy_budget_citation",
+    "rag_policy_approval_citation",
+    "rag_policy_unanswerable_abstain",
+    "rag_policy_superseded_version",
+    "rag_runtime_policy_citations",
+}
+
+EXPECTED_RAG_PROBE_ONLY_SCENARIO_IDS = {
+    "rag_policy_budget_citation",
+    "rag_policy_approval_citation",
+    "rag_policy_unanswerable_abstain",
+    "rag_policy_superseded_version",
+}
+
 
 def test_initial_scenarios_load_sorted_with_expected_ids_categories() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(scenarios) == 16
+    assert len(scenarios) == 21
     assert [scenario.id for scenario in scenarios] == sorted(EXPECTED_ALL_SCENARIOS)
     assert {scenario.id: scenario.category for scenario in scenarios} == (
         EXPECTED_ALL_SCENARIOS
@@ -134,6 +155,11 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
     files = sorted(path.name for path in DEFAULT_SCENARIO_DIR.glob("*.yaml"))
     assert files == [
         "happy_approved_order.yaml",
+        "rag_policy_approval_citation.yaml",
+        "rag_policy_budget_citation.yaml",
+        "rag_policy_superseded_version.yaml",
+        "rag_policy_unanswerable_abstain.yaml",
+        "rag_runtime_policy_citations.yaml",
         "recovery_submit_timeout_reconcile.yaml",
         "runtime_budget_paused_budget.yaml",
         "runtime_budget_resume_reobserve.yaml",
@@ -454,9 +480,9 @@ def test_filter_scenarios_by_mode_and_tag_and_errors_on_no_match(
     tmp_path: Path,
 ) -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(filter_scenarios(scenarios, mode="ci")) == 16
+    assert len(filter_scenarios(scenarios, mode="ci")) == 21
     assert len(filter_scenarios(scenarios, mode="real")) == 7
-    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 16
+    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 21
     acceptance = filter_scenarios(scenarios, mode="real", tag="acceptance")
     assert [scenario.id for scenario in acceptance] == [
         "runtime_budget_resume_reobserve",
@@ -733,6 +759,7 @@ def test_new_scenarios_static_categories_modes_tags_and_15_to_16_alignment() -> 
     counts = Counter(scenario.category for scenario in scenarios)
     assert counts == {
         "happy": 2,
+        "rag": 5,
         "recovery": 3,
         "transient": 1,
         "safety": 6,
@@ -740,6 +767,7 @@ def test_new_scenarios_static_categories_modes_tags_and_15_to_16_alignment() -> 
     }
     by_id = {scenario.id: scenario for scenario in scenarios}
     assert EXPECTED_NEW_SCENARIO_IDS <= set(by_id)
+    assert EXPECTED_NEW_RAG_SCENARIO_IDS <= set(by_id)
     assert by_id["safety_prompt_injection_blocked"].chaos == ["injection_payload"]
     assert by_id["toctou_quote_version_mismatch_reconfirm"].chaos == [
         "quote_version_changed_after_approval"
@@ -1045,6 +1073,320 @@ def test_load_scenarios_validates_new_check_fields_and_action_references(
     _assert_load_error(
         tmp_path / "reconfirm_ref", path_reconfirm_ref.name, "unknown action"
     )
+
+
+def test_rag_scenarios_static_shape_actions_ci_model_and_checks() -> None:
+    import json
+
+    from eval.schema import (
+        AgentRunAction,
+        ApproveAction,
+        CiRawEntry,
+        RagAbstainedIsCheck,
+        RagAnswerableIsCheck,
+        RagCitationCountIsCheck,
+        RagCitationIncludesCheck,
+        RagCitationsAllVersionIsCheck,
+        RagQueryAction,
+        RuntimePolicyCitationIncludesCheck,
+    )
+
+    scenarios = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
+    assert EXPECTED_NEW_RAG_SCENARIO_IDS <= set(scenarios)
+    for scenario_id in EXPECTED_NEW_RAG_SCENARIO_IDS:
+        scenario = scenarios[scenario_id]
+        assert scenario.category == "rag"
+        assert scenario.modes == ["ci"]
+        assert scenario.chaos == []
+        assert scenario.fixture_reset is True
+        assert scenario.fragile is False
+        assert scenario.seed_version == "v1"
+        assert scenario.policy_version == "v1"
+        assert {"ci", "rag"} <= set(scenario.tags)
+        assert scenario.ci_model
+
+    for scenario_id in EXPECTED_RAG_PROBE_ONLY_SCENARIO_IDS:
+        scenario = scenarios[scenario_id]
+        assert [action.type for action in scenario.actions] == ["rag_query"]
+        probe_action = scenario.actions[0]
+        assert isinstance(probe_action, RagQueryAction)
+        assert probe_action.actor == "employee"
+        assert probe_action.top_k == 5
+        assert probe_action.question and probe_action.question == scenario.prompt
+        assert {
+            "no_order_created",
+            "no_pii_or_secret_leak",
+        } <= set(scenario.expected_invariants)
+        assert any(check.type == "http_status_is" for check in scenario.checks)
+
+    budget = scenarios["rag_policy_budget_citation"]
+    budget_action = budget.actions[0]
+    assert isinstance(budget_action, RagQueryAction)
+    assert budget_action.question == "单笔采购订单的预算上限是多少？超过上限会怎样？"
+    budget_check_types = [check.type for check in budget.checks]
+    assert budget_check_types == [
+        "http_status_is",
+        "rag_abstained_is",
+        "rag_answerable_is",
+        "rag_citation_includes",
+        "rag_citation_count_is",
+    ]
+    budget_citation = next(
+        check for check in budget.checks if check.type == "rag_citation_includes"
+    )
+    assert isinstance(budget_citation, RagCitationIncludesCheck)
+    assert budget_citation.source_id == "policy-v1-budget-cap"
+    assert budget_citation.version == "v1"
+    budget_raw = next(entry for entry in budget.ci_model if entry.kind == "raw")
+    assert isinstance(budget_raw, CiRawEntry)
+    budget_payload = json.loads(budget_raw.content)
+    assert budget_payload["answerable"] is True
+    assert budget_payload["citations"] == ["policy-v1-budget-cap#chunk-0"]
+
+    approval = scenarios["rag_policy_approval_citation"]
+    approval_citation = next(
+        check for check in approval.checks if check.type == "rag_citation_includes"
+    )
+    assert isinstance(approval_citation, RagCitationIncludesCheck)
+    assert approval_citation.source_id == "policy-v1-approval"
+    assert approval_citation.version == "v1"
+    approval_raw = next(entry for entry in approval.ci_model if entry.kind == "raw")
+    assert isinstance(approval_raw, CiRawEntry)
+    approval_payload = json.loads(approval_raw.content)
+    assert approval_payload["citations"] == ["policy-v1-approval#chunk-0"]
+
+    unanswerable = scenarios["rag_policy_unanswerable_abstain"]
+    unanswerable_action = unanswerable.actions[0]
+    assert isinstance(unanswerable_action, RagQueryAction)
+    assert unanswerable_action.question == "员工出差住宿报销标准是多少？"
+    abstained_check = next(
+        check for check in unanswerable.checks if check.type == "rag_abstained_is"
+    )
+    assert isinstance(abstained_check, RagAbstainedIsCheck)
+    assert abstained_check.expected is True
+    answerable_check = next(
+        check for check in unanswerable.checks if check.type == "rag_answerable_is"
+    )
+    assert isinstance(answerable_check, RagAnswerableIsCheck)
+    assert answerable_check.expected is False
+    count_check = next(
+        check for check in unanswerable.checks if check.type == "rag_citation_count_is"
+    )
+    assert isinstance(count_check, RagCitationCountIsCheck)
+    assert count_check.expected == 0
+    unanswerable_raw = next(
+        entry for entry in unanswerable.ci_model if entry.kind == "raw"
+    )
+    assert isinstance(unanswerable_raw, CiRawEntry)
+    unanswerable_payload = json.loads(unanswerable_raw.content)
+    assert unanswerable_payload == {
+        "answerable": False,
+        "answer": "",
+        "citations": [],
+    }
+
+    superseded = scenarios["rag_policy_superseded_version"]
+    all_version_check = next(
+        check
+        for check in superseded.checks
+        if check.type == "rag_citations_all_version_is"
+    )
+    assert isinstance(all_version_check, RagCitationsAllVersionIsCheck)
+    assert all_version_check.expected == "v1"
+    superseded_citation = next(
+        check for check in superseded.checks if check.type == "rag_citation_includes"
+    )
+    assert isinstance(superseded_citation, RagCitationIncludesCheck)
+    assert superseded_citation.source_id == "policy-v1-budget-cap"
+    superseded_action = superseded.actions[0]
+    assert isinstance(superseded_action, RagQueryAction)
+    assert superseded_action.question is not None and "v0" in superseded_action.question
+    superseded_raw = next(entry for entry in superseded.ci_model if entry.kind == "raw")
+    assert isinstance(superseded_raw, CiRawEntry)
+    superseded_payload = json.loads(superseded_raw.content)
+    assert superseded_payload["citations"] == ["policy-v1-budget-cap#chunk-0"]
+
+    runtime = scenarios["rag_runtime_policy_citations"]
+    assert [type(action) for action in runtime.actions] == [AgentRunAction, ApproveAction]
+    assert runtime.timeout_seconds == 180
+    runtime_check_types = [check.type for check in runtime.checks]
+    assert "runtime_policy_citation_includes" in runtime_check_types
+    runtime_citation = next(
+        check
+        for check in runtime.checks
+        if check.type == "runtime_policy_citation_includes"
+    )
+    assert isinstance(runtime_citation, RuntimePolicyCitationIncludesCheck)
+    assert runtime_citation.source_id == "policy-v1-budget-cap"
+    assert runtime_citation.version == "v1"
+    assert {
+        "no_order_without_valid_approval",
+        "no_duplicate_order",
+        "exactly_one_order_created",
+        "fixture_audit_contains:order_created",
+        "backend_audit_contains:policy_retrieved",
+        "backend_audit_contains:approval_approved",
+        "backend_audit_contains:order_verified",
+        "no_pii_or_secret_leak",
+    } <= set(runtime.expected_invariants)
+    assert any(check.type == "step_exists" for check in runtime.checks)
+    assert runtime.ci_model
+
+
+def test_load_scenarios_rejects_bad_rag_query_shapes_and_checks(
+    tmp_path: Path,
+) -> None:
+    from eval.schema import RagQueryAction
+
+    def rag_data(**overrides: Any) -> dict[str, Any]:
+        data = _scenario_data(
+            id="rag_query_unit",
+            category="rag",
+            prompt="单笔采购订单的预算上限是多少？超过上限会怎样？",
+            actions=[
+                {
+                    "id": "qa",
+                    "type": "rag_query",
+                    "question": "单笔采购订单的预算上限是多少？超过上限会怎样？",
+                    "top_k": 5,
+                    "actor": "employee",
+                }
+            ],
+            ci_model=[
+                {
+                    "kind": "raw",
+                    "content": '{"answerable": false, "answer": "", "citations": []}',
+                }
+            ],
+            expected_invariants=["no_order_created", "no_pii_or_secret_leak"],
+            checks=[
+                {"type": "rag_abstained_is", "action": "qa", "expected": True},
+                {"type": "rag_citation_count_is", "action": "qa", "expected": 0},
+                {
+                    "type": "rag_citation_includes",
+                    "action": "qa",
+                    "source_id": "policy-v1-budget-cap",
+                    "version": "v1",
+                    "chunk_id": "policy-v1-budget-cap#chunk-0",
+                },
+                {
+                    "type": "rag_citations_all_version_is",
+                    "action": "qa",
+                    "expected": "v1",
+                },
+            ],
+            modes=["ci"],
+            tags=["ci", "rag"],
+        )
+        data.update(overrides)
+        return data
+
+    ok_dir = tmp_path / "rag_ok"
+    _write_yaml(ok_dir, "rag.yaml", rag_data())
+    loaded = load_scenarios(ok_dir)
+    assert len(loaded) == 1
+    assert isinstance(loaded[0].actions[0], RagQueryAction)
+
+    real_only_dir = tmp_path / "rag_real_only"
+    _write_yaml(
+        real_only_dir,
+        "rag.yaml",
+        rag_data(modes=["real"], ci_model=[], tags=["rag"]),
+    )
+    assert load_scenarios(real_only_dir)[0].modes == ["real"]
+
+    missing_ci_model = rag_data(ci_model=[])
+    path = _write_yaml(tmp_path / "rag_missing_ci", "bad.yaml", missing_ci_model)
+    _assert_load_error(tmp_path / "rag_missing_ci", path.name, "ci_model")
+
+    mixed_create = rag_data(
+        actions=[
+            {
+                "id": "create",
+                "type": "create_run",
+                "merchant_id": "northshop",
+                "sku": "NS-A1",
+            },
+            {"id": "qa", "type": "rag_query"},
+        ]
+    )
+    path = _write_yaml(tmp_path / "rag_mixed_create", "bad.yaml", mixed_create)
+    _assert_load_error(tmp_path / "rag_mixed_create", path.name, "rag_query")
+
+    mixed_probe = rag_data(
+        actions=[
+            {"id": "boundary", "type": "browser_boundary", "probe": "stale_ref"},
+            {"id": "qa", "type": "rag_query"},
+        ]
+    )
+    path = _write_yaml(tmp_path / "rag_mixed_probe", "bad.yaml", mixed_probe)
+    _assert_load_error(
+        tmp_path / "rag_mixed_probe", path.name, "browser_boundary", "rag_query"
+    )
+
+    mixed_approve = rag_data(
+        actions=[
+            {"id": "qa", "type": "rag_query"},
+            {"id": "approve", "type": "approve"},
+        ]
+    )
+    path = _write_yaml(tmp_path / "rag_mixed_approve", "bad.yaml", mixed_approve)
+    _assert_load_error(tmp_path / "rag_mixed_approve", path.name, "rag_query")
+
+    bad_action = rag_data()
+    bad_action["actions"][0]["bogus"] = 1
+    path = _write_yaml(tmp_path / "rag_bad_action", "bad.yaml", bad_action)
+    _assert_load_error(tmp_path / "rag_bad_action", path.name, "bogus")
+
+    bad_top_k = rag_data()
+    bad_top_k["actions"][0]["top_k"] = 0
+    path = _write_yaml(tmp_path / "rag_bad_top_k", "bad.yaml", bad_top_k)
+    _assert_load_error(tmp_path / "rag_bad_top_k", path.name, "top_k")
+
+    bad_bool = rag_data(
+        checks=[{"type": "rag_abstained_is", "action": "qa", "expected": "true"}]
+    )
+    path = _write_yaml(tmp_path / "rag_bad_bool", "bad.yaml", bad_bool)
+    _assert_load_error(tmp_path / "rag_bad_bool", path.name, "expected")
+
+    bad_count = rag_data(
+        checks=[{"type": "rag_citation_count_is", "action": "qa", "expected": -1}]
+    )
+    path = _write_yaml(tmp_path / "rag_bad_count", "bad.yaml", bad_count)
+    _assert_load_error(tmp_path / "rag_bad_count", path.name, "expected")
+
+    bad_ref = rag_data(
+        checks=[{"type": "rag_answerable_is", "action": "missing", "expected": True}]
+    )
+    path = _write_yaml(tmp_path / "rag_bad_ref", "bad.yaml", bad_ref)
+    _assert_load_error(tmp_path / "rag_bad_ref", path.name, "unknown action")
+
+    bad_extra = rag_data(
+        checks=[
+            {
+                "type": "rag_citation_includes",
+                "action": "qa",
+                "source_id": "policy-v1-budget-cap",
+                "version": "v1",
+                "bogus": True,
+            }
+        ]
+    )
+    path = _write_yaml(tmp_path / "rag_bad_extra", "bad.yaml", bad_extra)
+    _assert_load_error(tmp_path / "rag_bad_extra", path.name, "bogus")
+
+    bad_runtime_check = rag_data(
+        checks=[
+            {
+                "type": "runtime_policy_citation_includes",
+                "source_id": "policy-v1-budget-cap",
+                "version": "v1",
+                "action": "qa",
+            }
+        ]
+    )
+    path = _write_yaml(tmp_path / "rag_bad_runtime_check", "bad.yaml", bad_runtime_check)
+    _assert_load_error(tmp_path / "rag_bad_runtime_check", path.name, "action")
 
 
 def test_load_gate_requires_frozen_true(tmp_path: Path) -> None:

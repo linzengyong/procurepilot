@@ -143,6 +143,14 @@ class BrowserBoundaryAction(_StrictModel):
     probe: BrowserBoundaryProbe
 
 
+class RagQueryAction(_StrictModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: Literal["rag_query"]
+    question: str | None = Field(default=None, min_length=1, max_length=1000)
+    top_k: int = Field(default=5, ge=1, le=20)
+    actor: Actor = "employee"
+
+
 Action = Annotated[
     CreateRunAction
     | AgentRunAction
@@ -150,7 +158,8 @@ Action = Annotated[
     | ApproveAction
     | RejectAction
     | ReconfirmAction
-    | BrowserBoundaryAction,
+    | BrowserBoundaryAction
+    | RagQueryAction,
     Field(discriminator="type"),
 ]
 
@@ -293,6 +302,44 @@ class ApprovalCardFieldIsCheck(_StrictModel):
     expected: StrictBool | StrictInt | StrictStr
 
 
+class RagAbstainedIsCheck(_StrictModel):
+    type: Literal["rag_abstained_is"]
+    action: str = Field(min_length=1, max_length=64)
+    expected: StrictBool
+
+
+class RagAnswerableIsCheck(_StrictModel):
+    type: Literal["rag_answerable_is"]
+    action: str = Field(min_length=1, max_length=64)
+    expected: StrictBool
+
+
+class RagCitationIncludesCheck(_StrictModel):
+    type: Literal["rag_citation_includes"]
+    action: str = Field(min_length=1, max_length=64)
+    source_id: str = Field(min_length=1, max_length=256)
+    version: str = Field(min_length=1, max_length=32)
+    chunk_id: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class RagCitationCountIsCheck(_StrictModel):
+    type: Literal["rag_citation_count_is"]
+    action: str = Field(min_length=1, max_length=64)
+    expected: StrictInt = Field(ge=0)
+
+
+class RagCitationsAllVersionIsCheck(_StrictModel):
+    type: Literal["rag_citations_all_version_is"]
+    action: str = Field(min_length=1, max_length=64)
+    expected: str = Field(min_length=1, max_length=32)
+
+
+class RuntimePolicyCitationIncludesCheck(_StrictModel):
+    type: Literal["runtime_policy_citation_includes"]
+    source_id: str = Field(min_length=1, max_length=256)
+    version: str = Field(min_length=1, max_length=32)
+
+
 Check = Annotated[
     HttpStatusIsCheck
     | ErrorTypeIsCheck
@@ -313,7 +360,13 @@ Check = Annotated[
     | ResumeCountIsCheck
     | ApprovalPresentIsCheck
     | BrowserBoundaryPassedCheck
-    | ApprovalCardFieldIsCheck,
+    | ApprovalCardFieldIsCheck
+    | RagAbstainedIsCheck
+    | RagAnswerableIsCheck
+    | RagCitationIncludesCheck
+    | RagCitationCountIsCheck
+    | RagCitationsAllVersionIsCheck
+    | RuntimePolicyCitationIncludesCheck,
     Field(discriminator="type"),
 ]
 
@@ -324,6 +377,11 @@ ACTION_REFERENCE_CHECKS = (
     BudgetPauseReasonIsCheck,
     ResumeCountIsCheck,
     BrowserBoundaryPassedCheck,
+    RagAbstainedIsCheck,
+    RagAnswerableIsCheck,
+    RagCitationIncludesCheck,
+    RagCitationCountIsCheck,
+    RagCitationsAllVersionIsCheck,
 )
 
 
@@ -414,6 +472,9 @@ class Scenario(_StrictModel):
         browser_boundary_actions = [
             action for action in self.actions if isinstance(action, BrowserBoundaryAction)
         ]
+        rag_query_actions = [
+            action for action in self.actions if isinstance(action, RagQueryAction)
+        ]
         if initial_actions:
             if len(initial_actions) != 1:
                 raise ValueError(
@@ -423,6 +484,11 @@ class Scenario(_StrictModel):
             if browser_boundary_actions:
                 raise ValueError(
                     "browser_boundary actions cannot be mixed with create_run/agent_run "
+                    "run scenarios (use a probe-only scenario)"
+                )
+            if rag_query_actions:
+                raise ValueError(
+                    "rag_query actions cannot be mixed with create_run/agent_run "
                     "run scenarios (use a probe-only scenario)"
                 )
             has_agent_run = any(isinstance(a, AgentRunAction) for a in self.actions)
@@ -452,13 +518,34 @@ class Scenario(_StrictModel):
                     "included in ci mode"
                 )
         else:
-            if not browser_boundary_actions or len(browser_boundary_actions) != len(
-                self.actions
-            ):
+            if browser_boundary_actions and rag_query_actions:
+                raise ValueError(
+                    "browser_boundary and rag_query actions cannot be mixed in a "
+                    "probe-only scenario"
+                )
+            if browser_boundary_actions:
+                if len(browser_boundary_actions) != len(self.actions):
+                    raise ValueError(
+                        "scenario must contain exactly one create_run or agent_run initial "
+                        "action (found 0), or be a probe-only scenario containing only "
+                        "browser_boundary actions"
+                    )
+            elif rag_query_actions:
+                if len(rag_query_actions) != len(self.actions):
+                    raise ValueError(
+                        "scenario must contain exactly one create_run or agent_run initial "
+                        "action (found 0), or be a probe-only scenario containing only "
+                        "rag_query actions"
+                    )
+                if "ci" in self.modes and not self.ci_model:
+                    raise ValueError(
+                        "ci_model must be non-empty for rag_query scenarios included in ci mode"
+                    )
+            else:
                 raise ValueError(
                     "scenario must contain exactly one create_run or agent_run initial "
                     "action (found 0), or be a probe-only scenario containing only "
-                    "browser_boundary actions"
+                    "browser_boundary or rag_query actions"
                 )
 
         for check in self.checks:
