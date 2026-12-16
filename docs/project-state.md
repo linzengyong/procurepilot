@@ -3,8 +3,8 @@
 - 更新时间：2026-12-16
 - 仓库：`D:\workspace\procurepilot`
 - 当前分支：`main`（已推送至公开 GitHub 仓库 `linzengyong/procurepilot`；工作树在本 checkpoint 提交后干净）
-- 最新提交：`9331f80 Merge pull request #1 from linzengyong/fix/secret-scan-baseline`（其后为本 checkpoint 文档提交）
-- 当前阶段：**M0–M6b 已完成并合并（功能冻结，W8 后只修 bug/文档/性能）**。完整 Real Gate 与 RAG Real 人工实测通过、技术验收证据齐全；**GitHub Actions 远程实跑已绿（`main` run `49826396665` 7/7 success，合同 §12 第 1–6 条满足）**。**当前唯一外部待办：项目所有者人类签字（`docs/eval/m6b-mvp-gate-signoff.md`，未代签）**；下一步 **M7 呈现**、**M8 缓冲/Release**。
+- 最新提交：`ec2aad3 chore: refresh detect-secrets baseline line numbers after workflow env`（其后为本 checkpoint 文档提交；此前 `7367725` 加 uv 下载超时/重试加固、`069498e` 记录 Actions 首批绿、`9331f80` 合并 PR #1 基线规范化）
+- 当前阶段：**M0–M6b 已完成并合并（功能冻结，W8 后只修 bug/文档/性能）**。完整 Real Gate 与 RAG Real 人工实测通过、技术验收证据齐全；**GitHub Actions 远程实跑已绿（`main` run `49826396665` @ `9331f80` 首次 7/7 success；最新 `main` run `49831264140` @ `ec2aad3` 7/7 success（一次镜像下载超时重跑后），合同 §12 第 1–6 条满足）**。**当前唯一外部待办：项目所有者人类签字（`docs/eval/m6b-mvp-gate-signoff.md`，未代签）**；下一步 **M7 呈现**、**M8 缓冲/Release**。
 
 ## 1. 已完成的里程碑
 
