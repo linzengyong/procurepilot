@@ -135,10 +135,18 @@ def test_backend_layering_app_does_not_import_from_agent_and_agent_does_not_impo
                     violations.append(
                         f"{path.relative_to(REPO_ROOT)} (model) imports {module}"
                     )
+                if relative[0] == "gateway" and (
+                    module.startswith("backend.app")
+                    or module.startswith("backend.agent")
+                    or module.startswith("backend.integrations")
+                ):
+                    violations.append(
+                        f"{path.relative_to(REPO_ROOT)} (gateway) imports {module}"
+                    )
     assert violations == []
 
 
-def test_backend_model_and_rag_foundations_exist_and_gateway_absent() -> None:
+def test_backend_model_rag_and_gateway_foundations_exist() -> None:
     model_files = {path.name for path in (BACKEND_ROOT / "model").rglob("*.py")}
     assert {"__init__.py", "provider.py", "fake.py", "embedding.py"} <= model_files
     assert (BACKEND_ROOT / "agent" / "policies" / "policy_v1.json").is_file()
@@ -158,4 +166,18 @@ def test_backend_model_and_rag_foundations_exist_and_gateway_absent() -> None:
         "corpus/policy_v1.json",
         "corpus/product_catalog_v1.json",
     } <= rag_files
-    assert not (BACKEND_ROOT / "gateway").exists()
+    gateway_files = {path.name for path in (BACKEND_ROOT / "gateway").rglob("*.py")}
+    assert {
+        "__init__.py",
+        "tiers.py",
+        "types.py",
+        "ledger.py",
+        "layer.py",
+    } <= gateway_files
+    app_files = {path.name for path in (BACKEND_ROOT / "app").rglob("*.py")}
+    assert {"usage_ledger.py", "model_gateway.py"} <= app_files
+    migrations = {
+        path.name
+        for path in (BACKEND_ROOT / "migrations" / "versions").glob("*.py")
+    }
+    assert "0004_usage_ledger.py" in migrations

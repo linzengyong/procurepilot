@@ -26,7 +26,7 @@ from sqlalchemy.engine import make_url
 from backend.app.config import Settings as BackendSettings
 from backend.app.db import create_db_engine
 from backend.app.factory import create_app as create_backend_app
-from backend.app.models import Approval, AuditEvent, Run, Step
+from backend.app.models import Approval, AuditEvent, LlmUsageLedger, Run, Step
 from backend.model.fake import (
     ScriptedModelProvider,
     proposal_response,
@@ -144,11 +144,14 @@ def _clear_backend_tables(engine: Any) -> None:
     if engine is None:
         return
     with engine.begin() as connection:
+        tables = set(inspect(connection).get_table_names())
         connection.execute(delete(AuditEvent))
         connection.execute(delete(Approval))
         connection.execute(delete(Step))
         connection.execute(delete(Run))
-        tables = set(inspect(connection).get_table_names())
+        if "llm_usage_ledger" in tables:
+            connection.execute(delete(LlmUsageLedger))
+        # RAG metadata (documents/chunks) is intentionally preserved.
         for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
             if table in tables:
                 connection.execute(text(f"DELETE FROM {table}"))
@@ -1299,6 +1302,7 @@ def run_ci_evaluation(
 
     real_settings: BackendSettings | None = None
     real_api_key = ""
+    real_embedding_keys: list[str] = []
     sensitive_values: list[str] = []
     if mode == "real":
         try:
@@ -1313,6 +1317,14 @@ def run_ci_evaluation(
                 "DEEPSEEK_API_KEY must be set (environment or .env) for --mode real"
             )
         sensitive_values.append(real_api_key)
+        for candidate in (
+            real_settings.siliconflow_api_key,
+            real_settings.dashscope_api_key,
+        ):
+            cleaned_key = candidate.strip() if isinstance(candidate, str) else ""
+            if cleaned_key and cleaned_key not in real_embedding_keys:
+                real_embedding_keys.append(cleaned_key)
+        sensitive_values.extend(real_embedding_keys)
 
     backend_db_url = (
         os.environ.get("EVAL_DATABASE_URL") or os.environ.get("TEST_DATABASE_URL") or ""
@@ -1544,6 +1556,7 @@ def run_ci_evaluation(
     report_scrub_values = [approval_secret, admin_token]
     if real_api_key:
         report_scrub_values.append(real_api_key)
+    report_scrub_values.extend(real_embedding_keys)
     for run in runs:
         error_text = run.get("error")
         if isinstance(error_text, str) and error_text:

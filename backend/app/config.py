@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     chroma_port: int = Field(default=8001, ge=1, le=65535)
     chroma_persist_dir: str = "./data/chroma"
 
+    # Policy QA (M4b1): minimum cosine similarity for grounded answering; below
+    # threshold the service abstains deterministically without calling the model.
+    rag_min_score: float = Field(default=0.25, ge=0.0, le=1.0)
+
     max_steps: int = Field(default=30, ge=1)
     max_tokens_per_run: int = Field(default=80000, ge=1)
     max_seconds_per_run: int = Field(default=300, ge=1)
@@ -91,6 +95,13 @@ class Settings(BaseSettings):
                 "DEEPSEEK_MODEL must be the official model id deepseek-flash"
             )
         return "deepseek-flash"
+
+    @field_validator("rag_min_score")
+    @classmethod
+    def _validate_rag_min_score(cls, value: float) -> float:
+        if value != value or value in {float("inf"), float("-inf")}:
+            raise ValueError("RAG_MIN_SCORE must be a finite number in [0, 1]")
+        return value
 
     def resolved_database_url(self) -> str:
         if self.database_url.strip():

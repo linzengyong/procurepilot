@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -152,7 +153,7 @@ def _clear_backend_tables(url: str) -> None:
     try:
         with engine.begin() as connection:
             tables = set(inspect(connection).get_table_names())
-            for table in ("audit_events", "approvals", "steps", "runs"):
+            for table in ("audit_events", "approvals", "steps", "runs", "llm_usage_ledger"):
                 if table in tables:
                     connection.execute(text(f"DELETE FROM {table}"))
             for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
@@ -191,6 +192,11 @@ def _backend_settings(
         "rate_limit_create_run_max": 10000,
         "rate_limit_approval_max": 10000,
         "deepseek_api_key": "",
+        "embedding_provider": "fake",
+        "siliconflow_api_key": "",
+        "dashscope_api_key": "",
+        "chroma_mode": "persistent",
+        "chroma_persist_dir": tempfile.mkdtemp(prefix="procurepilot-mysql-chroma-"),
         "automation_event_sink": "null",
         "automation_event_log": "data/automation/test-events.jsonl",
     }

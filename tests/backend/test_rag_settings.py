@@ -68,3 +68,28 @@ def test_eval_runner_explicitly_isolates_embedding_and_chroma() -> None:
     assert 'chroma_mode="persistent"' in source
     assert "chroma_persist_dir=temp_chroma_dir" in source
     assert "tempfile.mkdtemp(prefix=\"procurepilot-eval-chroma-\")" in source
+    assert "delete(LlmUsageLedger)" in source
+    clear_source = source.split("def _clear_backend_tables", 1)[1].split(
+        "def load_real_settings", 1
+    )[0]
+    assert "delete(Document" not in clear_source
+    assert "DELETE FROM documents" not in clear_source
+    assert "DELETE FROM chunks" not in clear_source
+
+
+def test_rag_min_score_settings_defaults_bounds_and_env_example() -> None:
+    from pydantic import ValidationError
+
+    from backend.app.config import Settings
+
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.rag_min_score == 0.25
+    assert Settings(_env_file=None, rag_min_score=0.0).rag_min_score == 0.0  # type: ignore[call-arg]
+    assert Settings(_env_file=None, rag_min_score=1.0).rag_min_score == 1.0  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, rag_min_score=-0.01)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, rag_min_score=1.01)  # type: ignore[call-arg]
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "RAG_MIN_SCORE=0.25" in example
+    assert "sk-" not in example
