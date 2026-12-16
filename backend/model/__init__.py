@@ -1,5 +1,16 @@
 """M2 model layer: ModelProvider contract, DeepSeek httpx client and offline fakes."""
 
+from backend.model.embedding import (
+    CachedEmbeddingProvider,
+    DashScopeEmbeddingProvider,
+    EmbeddingConfigurationError,
+    EmbeddingError,
+    EmbeddingProvider,
+    FakeEmbeddingProvider,
+    HashingEmbeddingProvider,
+    SiliconFlowEmbeddingProvider,
+    build_embedding_provider,
+)
 from backend.model.fake import (
     FakeModelProvider,
     ScriptedModelProvider,
@@ -22,9 +33,18 @@ from backend.model.provider import (
 
 __all__ = [
     "DEEPSEEK_MODEL_ID",
+    "CachedEmbeddingProvider",
     "ChatMessage",
+    "DashScopeEmbeddingProvider",
     "DeepSeekProvider",
+    "EmbeddingConfigurationError",
+    "EmbeddingError",
+    "EmbeddingProvider",
+    "FakeEmbeddingProvider",
     "FakeModelProvider",
+    "HashingEmbeddingProvider",
+    "SiliconFlowEmbeddingProvider",
+    "build_embedding_provider",
     "ModelErrorInfo",
     "ModelProvider",
     "ModelRequest",
