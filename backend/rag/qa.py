@@ -565,7 +565,8 @@ class PolicyQAService:
                 suggested_fix="retry the policy query later",
                 extra={"reason": "not_an_object"},
             )
-        if not {"answerable", "answer", "citations"} <= set(structured):
+        expected_keys = {"answerable", "answer", "citations"}
+        if not expected_keys <= set(structured):
             raise PolicyQAError(
                 "policy_rag_model_output_invalid",
                 "policy QA model output was missing required fields",
@@ -573,6 +574,15 @@ class PolicyQAService:
                 retryable=False,
                 suggested_fix="retry the policy query later",
                 extra={"reason": "missing_fields"},
+            )
+        if set(structured) != expected_keys:
+            raise PolicyQAError(
+                "policy_rag_model_output_invalid",
+                "policy QA model output contained unexpected fields",
+                status_code=502,
+                retryable=False,
+                suggested_fix="retry the policy query later",
+                extra={"reason": "unexpected_fields"},
             )
         answerable_raw = structured["answerable"]
         answer_raw = structured["answer"]

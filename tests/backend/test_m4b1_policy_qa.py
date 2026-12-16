@@ -302,6 +302,14 @@ def test_policy_qa_model_output_invalid_and_model_error_mapping(tmp_path: Path) 
             "not valid json",
             _json_content({"answerable": True, "answer": "x"}),
             _json_content({"answerable": "yes", "answer": "x", "citations": []}),
+            _json_content(
+                {
+                    "answerable": False,
+                    "answer": "",
+                    "citations": [],
+                    "extra": "ignored?",
+                }
+            ),
             {
                 "ok": False,
                 "error_type": "model_auth_error",
@@ -317,7 +325,12 @@ def test_policy_qa_model_output_invalid_and_model_error_mapping(tmp_path: Path) 
         provider=provider,
         settings_overrides={"deepseek_api_key": secret},
     ) as (client, app, _):
-        for expected_reason in ("invalid_json", "missing_fields", "invalid_field_types"):
+        for expected_reason in (
+            "invalid_json",
+            "missing_fields",
+            "invalid_field_types",
+            "unexpected_fields",
+        ):
             response = _query(client, "单笔预算上限是多少")
             assert response.status_code == 502, response.text
             assert error_type(response) == "policy_rag_model_output_invalid"
@@ -334,8 +347,8 @@ def test_policy_qa_model_output_invalid_and_model_error_mapping(tmp_path: Path) 
         assert error["retryable"] is False
         assert secret not in model_error.text
         rows = _ledger_rows(app)
-        assert len(rows) == 4
-        assert [row.status for row in rows] == ["ok", "ok", "ok", "error"]
+        assert len(rows) == 5
+        assert [row.status for row in rows] == ["ok", "ok", "ok", "ok", "error"]
         assert rows[-1].error_type == "model_auth_error"
         assert rows[-1].attempts == 1
         assert rows[-1].run_id is None
