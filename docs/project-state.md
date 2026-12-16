@@ -1,10 +1,11 @@
 # ProcurePilot 项目状态 Checkpoint
 
-- 更新时间：2026-12-15
+- 更新时间：2026-12-16
 - 仓库：`D:\workspace\procurepilot`
 - 当前分支：`main`（工作树干净；未推送远程；GitHub 仓库尚未创建）
-- 最新提交：`35690bc Merge M3b: 16 eval scenarios, browser boundary probes, approval-card evidence and sensitive scan`
+- 最新提交：`7d21906 docs: update project state checkpoint after M3`（M3 最终合并 `35690bc`）
 - 当前阶段：**M0 + M1（M1a/M1b1/M1b2）+ M2（M2a/M2b）+ M3（M3a/M3b）全部完成**；下一步 **M4**（尚未开始）
+- **等待状态（2026-12-16）**：用户将手动压缩上下文；**收到用户明确“继续 M4”前不启动 M4、不切分支、不改代码**；本文件已记录 M4 所需依赖批准与 Embedding 配置状态。
 
 ## 1. 已完成的里程碑
 
@@ -46,7 +47,9 @@
   - **15→16 说明**：既有 10 条中非 safety/toctou 已占 6 条、safety 3、toctou 1；要满足合同 M3 safety 6 + toctou 4 且不篡改既有场景，必须 +6 达 16；M6 再加 14 条（happy+3、transient+4、recovery+2、rag+5）恰好达合同 30 条分布（happy5/rag5/transient5/toctou4/safety6/recovery5）；不改合同；
   - Eval 扩展：`reconfirm`/`browser_boundary` actions（probe-only 场景允许）、`browser_boundary_passed`/`approval_card_field_is` checks、`no_pii_or_secret_leak` invariant、`sensitive_scan`（仅输出类别名：input_pii/runner_secret/jwt_token/bearer_token/approval_token_field/api_key/authorization_header）、`evidence.run.approval_card` 安全字段、`evidence.browser_boundaries`、真实 Chromium probes（origin/redirect/popup/download/protocol、stale_ref、session_expired）；
   - CI 模式显式 `Settings(_env_file=None, deepseek_api_key="")` + scripted provider（绝不触真实 DeepSeek）；Real 模式从 env/`.env` 加载真实 key，人工执行；`eval/gate.yaml` 已冻结 `frozen:true`，阈值未改；Real acceptance 仍 2 条（新 6 条仅 CI）。
-- 依赖：dev `pyyaml>=6.0`；runtime `langgraph`、`langgraph-checkpoint-mysql>=3.0.0`、`langchain-core`、`playwright`；M3 未新增依赖。**M4 若引入 Chroma（`chromadb`）等新依赖，需先获人类批准。**
+- 依赖：dev `pyyaml>=6.0`；runtime `langgraph`、`langgraph-checkpoint-mysql>=3.0.0`、`langchain-core`、`playwright`；M3 未新增依赖。
+  - **M4 新依赖已获人类批准（2026-12-16）**：`chromadb`（Apache-2.0；仅用于合同 M4 Must 的 Chroma 政策 RAG；替代方案 Postgres/pgvector 已在 ADR 0001 拒绝、FAISS/Qdrant 非合同选型；安装时锁定/记录实际版本，其他传递依赖随 `uv lock` 记录）。**未批准其他新依赖**（不引入 embedding SDK，硅基流动/百炼用 httpx 直连 HTTP API）。
+- Embedding（M4）：**本地 `.env` 已配置硅基流动 embedding key（2026-12-16 用户确认；不读取/不打印/不提交，变量名按 `.env.example`：`EMBEDDING_PROVIDER=siliconflow`、`SILICONFLOW_API_KEY`、`SILICONFLOW_BASE_URL=https://api.siliconflow.cn/v1`、`SILICONFLOW_EMBEDDING_MODEL=BAAI/bge-m3`）**；备选 `DASHSCOPE_API_KEY`/`text-embedding-v4` 默认未配置；CI/单测用 fake/hash embedding，绝不读真实 key；Real RAG 验收人工执行（可读 `.env` 真实 key，缺 key fail-loud 不写通过报告）；Chroma 配置按 `.env.example`：`CHROMA_HOST=localhost`、`CHROMA_PORT=8001`、`CHROMA_PERSIST_DIR=./data/chroma`（M4 可先用嵌入式 PersistentClient 路径，Compose Chroma 服务/持久化卷按任务卡确定，不新增未批准服务依赖）。
 - Compose：端口绑定 `127.0.0.1`；`APPROVAL_SIGNING_SECRET`/`FIXTURE_ADMIN_TOKEN` 必填无默认；`FIXTURE_DEV_MODE` 默认 false；Docker backend/fixture 镜像未装 Chromium binary。
 - 安全/PII：`.env` 不入库、不打印；报告/日志/audit/steps/events/证据无真实 key/审批 token/完整 PII；checkpoint 含合成 shipping/invoice（仅 demo 合成数据，生产需加密/保留策略）。
 
@@ -75,15 +78,15 @@
 
 ## 5. 下一步（M4：RAG 政策库 + Embedding + 轻量模型调用层 + 5 条 RAG 场景）
 
-1. **先确认人类批准新依赖与 Embedding 配置**：Chroma（`chromadb`）为 M4 Must（若需安装，先获人类批准并记录理由/许可证/替代）；Embedding 主硅基流动 `BAAI/bge-m3`、备阿里云百炼 `text-embedding-v4`（HTTP 可经 httpx，无需额外 SDK；key 仅经 Settings/env，不打印/不提交；若本地 `.env` 无相应 key，测试/CI 用 fake/hash embedding，Real RAG 验收需真实 key）。
-2. 在 `main` 写 M4 任务卡（可拆 M4a RAG/Embedding 数据与检索、M4b 模型调用层 + 5 条 RAG 场景/20 条 CI）并从 main 切分支派发 subagent；必读：`docs/project-state.md`、`docs/mvp-contract.md` §7/§9/§10/§11 M4、`docs/tasks/M0-M8.md` M4、`docs/design/eval-protocol.md`、`docs/design/security-contract.md`、`docs/handoff/M3a.md`、`docs/handoff/M3b.md`、`backend/README.md`、`eval/README.md`、`fixture/data/policy_v1.json`。
+1. **前置已就绪（2026-12-16）**：`chromadb` 依赖已获人类批准；本地 `.env` 已配置硅基流动 embedding key（按 `.env.example` 变量名，不打印/不提交）。**仍需等用户手动压缩后明确说“继续 M4”再开始。**
+2. 在 `main` 写 M4 任务卡（建议拆 M4a 政策 RAG/Embedding/数据与检索 + M4b 轻量模型调用层 + 5 条 RAG 场景/21 条 CI）并从 main 切分支派发 subagent；必读：`docs/project-state.md`、`docs/mvp-contract.md` §7/§9/§10/§11 M4、`docs/tasks/M0-M8.md` M4、`docs/design/eval-protocol.md`、`docs/design/security-contract.md`、`docs/adr/0001-tech-stack.md`、`docs/handoff/M3a.md`、`docs/handoff/M3b.md`、`backend/README.md`、`eval/README.md`、`fixture/data/policy_v1.json`、`.env.example`（只看示例，不读 `.env`）。
 3. M4 范围：
    - **政策 RAG（Must）**：`procurement_policy` collection 文档切分/入库/检索 + 引用（source_id/title/version/chunk/score）；Chroma + BGE-M3（备 DashScope）+ fake 测试 provider；记录 model/dimension 到 collection metadata，换模型重建 collection 脚本/文档；硬约束仍由确定性 PolicyEngine 执行，RAG 只提供原文/引用/解释；
    - 商品知识 RAG（Should，时间不够按砍单阶梯先砍）：`product_catalog` 静态参数/评价摘要，**不含权威价格/库存**；
    - EmbeddingProvider 接口（batch + 缓存）与 RAG 评测：10 条可回答 QA + 3 条无依据，recall@5/citation accuracy/grounded/abstention（fake/真实结果诚实标注，缺样本 `null` 不伪造）；
    - 轻量 Model Call Layer（`backend/gateway/`）：模型档位（fast/strong 别名映射 DeepSeek 模型/thinking）、超时、有限重试（仅只读 LLM 调用）、成本/usage ledger、per-run 预算；失败注入（fake provider 超时/错误）；不宣称多供应商企业网关；
    - 新增 5 条 RAG 场景 → 总数 **21**（合同写 20；因 M3 为满足 safety 6/toctou 4 实际为 16，故 +5 RAG 后为 21；最终 30 的剩余 9 条 = happy+3、transient+4、recovery+2）；CI 集成真实 MySQL/Redis/fixture/Chromium + scripted/fake embedding（无外网/无真实 key）；Real RAG 验收按需人工执行；`eval/gate.yaml` 冻结阈值不改；
-   - 新增依赖仅限获批项；安全/PII/key 卫生不变；不破坏 M1/M2/M3 测试/eval 16 条（场景总数按计划更新为 21）。
+   - 新增依赖仅限获批的 `chromadb`（及其 `uv.lock` 传递依赖）；不引入 embedding SDK/其他新依赖；安全/PII/key 卫生不变（`SILICONFLOW_API_KEY` 仅经 Settings/env/httpx，不打印/不进报告/日志/证据）；不破坏 M1/M2/M3 测试/eval 16 条（场景总数按计划更新为 21）。
 4. 之后 M5 React/SSE/运行图（可加 5 条：happy+2/transient+2/recovery+1 → 26）、M6a（再加 4 条：happy+1/transient+2/recovery+1 → 30，最终 happy5/rag5/transient5/toctou4/safety6/recovery5）+ 全量 Docker/CI、M6b Real Gate/MVP Gate、M7 呈现、M8 缓冲/Release。
 
 ## 6. 压缩后恢复阅读清单
