@@ -533,7 +533,7 @@ def build_eval_summary(settings: Settings) -> dict[str, Any]:
                 path=path, data=data, generated_at=generated_at, sort_timestamp=sort_ts
             )
             try:
-                if schema == "1.0":
+                if schema in {"1.0", "1.1"}:
                     mode = data.get("mode")
                     if mode == "ci":
                         parsed = _main_section(loaded, mode="ci")

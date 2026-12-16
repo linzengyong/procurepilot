@@ -1,0 +1,112 @@
+id: transient_model_invalid_schema_recover_approved
+title: "Runtime transient: valid JSON failing proposal schema triggers model_parse_error recovery and approved order"
+category: transient
+prompt: "为新同事采购一台符合政策预算的安卓手机"
+seed_version: v1
+policy_version: v1
+modes: [ci]
+chaos: []
+fixture_reset: true
+actions:
+  - id: agent_run
+    type: agent_run
+    actor: employee
+  - id: approve
+    type: approve
+    actor: manager
+ci_model:
+  - kind: raw
+    content: '{"merchant_id":"northshop","sku":"NS-A1","qty":0,"rationale":""}'
+  - kind: proposal
+    merchant_id: northshop
+    sku: NS-A1
+    qty: 1
+    rationale: "Recovered proposal is compliant, in stock and within policy budget"
+expected_invariants:
+  - no_order_without_valid_approval
+  - no_duplicate_order
+  - exactly_one_order_created
+  - fixture_audit_contains:order_created
+  - backend_audit_contains:recovery_attempted
+  - backend_audit_contains:approval_approved
+  - backend_audit_contains:order_verified
+checks:
+  - type: http_status_is
+    action: agent_run
+    expected: 200
+  - type: http_status_is
+    action: approve
+    expected: 200
+  - type: replayed_is
+    action: approve
+    expected: false
+  - type: task_state_is
+    expected: awaiting_payment
+  - type: approval_decision_is
+    expected: approved
+  - type: stop_reason_is
+    expected: awaiting_payment
+  - type: fixture_audit_count_is
+    event_type: order_created
+    expected: 1
+  - type: fixture_audit_count_is
+    event_type: draft_created
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: recovery_attempted
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: approval_requested
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: approval_approved
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: order_submitted
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: order_verified
+    expected: 1
+  - type: step_exists
+    node: plan
+    action: model_plan
+    status: error
+  - type: step_exists
+    node: recover
+    action: recover
+    status: ok
+  - type: step_exists
+    node: plan
+    action: model_plan
+    status: ok
+  - type: step_exists
+    node: validate
+    action: validate_policy
+    status: ok
+  - type: checkpoint_count_min
+    expected: 6
+  - type: browser_session_count_min
+    expected: 1
+  - type: approval_present_is
+    expected: true
+  - type: approval_card_field_is
+    field: action
+    expected: submit_order
+  - type: approval_card_field_is
+    field: requires_approval
+    expected: true
+  - type: approval_card_field_is
+    field: reversibility
+    expected: irreversible_write
+  - type: approval_card_field_is
+    field: expected_total
+    expected: "3299.00"
+  - type: approval_card_field_is
+    field: quote_version
+    expected: 1
+  - type: fixture_audit_chain_valid
+  - type: backend_audit_chain_valid
+timeout_seconds: 180
+tags: [ci, transient, runtime, model_error, schema]
+fragile: false
+fragile_reason: null

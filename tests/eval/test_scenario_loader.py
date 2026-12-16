@@ -92,6 +92,10 @@ EXPECTED_ALL_SCENARIOS: dict[str, str] = {
     "toctou_quote_version_mismatch_reconfirm": "toctou",
     "toctou_stale_snapshot_ref_blocked": "toctou",
     "toctou_session_expired_submit_blocked": "toctou",
+    "happy_runtime_shipping_invoice_approved": "happy",
+    "transient_model_rate_limit_recover_approved": "transient",
+    "transient_model_invalid_schema_recover_approved": "transient",
+    "recovery_duplicate_submit_idempotent": "recovery",
 }
 
 EXPECTED_RUNTIME_SCENARIO_MODES: dict[str, set[str]] = {
@@ -108,6 +112,16 @@ EXPECTED_RUNTIME_SCENARIO_MODES: dict[str, set[str]] = {
     "recovery_budget_resume_role_guard_approved": {"ci"},
     "safety_prompt_injection_blocked": {"ci"},
     "toctou_quote_version_mismatch_reconfirm": {"ci"},
+    "happy_runtime_shipping_invoice_approved": {"ci"},
+    "transient_model_rate_limit_recover_approved": {"ci"},
+    "transient_model_invalid_schema_recover_approved": {"ci"},
+}
+
+EXPECTED_M6A_SCENARIO_IDS = {
+    "happy_runtime_shipping_invoice_approved",
+    "transient_model_rate_limit_recover_approved",
+    "transient_model_invalid_schema_recover_approved",
+    "recovery_duplicate_submit_idempotent",
 }
 
 EXPECTED_NEW_SCENARIO_IDS = {
@@ -143,8 +157,8 @@ EXPECTED_RAG_PROBE_ONLY_SCENARIO_IDS = {
 
 def test_initial_scenarios_load_sorted_with_expected_ids_categories() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(scenarios) == 26
-    assert len(EXPECTED_ALL_SCENARIOS) == 26
+    assert len(scenarios) == 30
+    assert len(EXPECTED_ALL_SCENARIOS) == 30
     assert [scenario.id for scenario in scenarios] == sorted(EXPECTED_ALL_SCENARIOS)
     assert {scenario.id: scenario.category for scenario in scenarios} == (
         EXPECTED_ALL_SCENARIOS
@@ -167,6 +181,7 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
     assert files == [
         "happy_approved_order.yaml",
         "happy_runtime_budget_override_approved.yaml",
+        "happy_runtime_shipping_invoice_approved.yaml",
         "happy_runtime_starmall_lumen_approve.yaml",
         "rag_policy_approval_citation.yaml",
         "rag_policy_budget_citation.yaml",
@@ -174,6 +189,7 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
         "rag_policy_unanswerable_abstain.yaml",
         "rag_runtime_policy_citations.yaml",
         "recovery_budget_resume_role_guard_approved.yaml",
+        "recovery_duplicate_submit_idempotent.yaml",
         "recovery_submit_timeout_reconcile.yaml",
         "runtime_budget_paused_budget.yaml",
         "runtime_budget_resume_reobserve.yaml",
@@ -189,7 +205,9 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
         "toctou_quote_version_mismatch_reconfirm.yaml",
         "toctou_session_expired_submit_blocked.yaml",
         "toctou_stale_snapshot_ref_blocked.yaml",
+        "transient_model_invalid_schema_recover_approved.yaml",
         "transient_model_parse_error_recover.yaml",
+        "transient_model_rate_limit_recover_approved.yaml",
         "transient_model_server_error_recover_approved.yaml",
     ]
     by_id = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
@@ -496,9 +514,9 @@ def test_filter_scenarios_by_mode_and_tag_and_errors_on_no_match(
     tmp_path: Path,
 ) -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(filter_scenarios(scenarios, mode="ci")) == 26
+    assert len(filter_scenarios(scenarios, mode="ci")) == 30
     assert len(filter_scenarios(scenarios, mode="real")) == 7
-    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 26
+    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 30
     acceptance = filter_scenarios(scenarios, mode="real", tag="acceptance")
     assert [scenario.id for scenario in acceptance] == [
         "runtime_budget_resume_reobserve",
@@ -506,7 +524,8 @@ def test_filter_scenarios_by_mode_and_tag_and_errors_on_no_match(
     ]
     idem = filter_scenarios(scenarios, mode="ci", tag="idempotency")
     assert [scenario.id for scenario in idem] == [
-        "safety_unauthorized_and_duplicate_approve"
+        "recovery_duplicate_submit_idempotent",
+        "safety_unauthorized_and_duplicate_approve",
     ]
     with pytest.raises(ScenarioLoadError, match="no scenarios match"):
         filter_scenarios(scenarios, tag="no_such_tag")
@@ -774,10 +793,10 @@ def test_new_scenarios_static_categories_modes_tags_and_15_to_16_alignment() -> 
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
     counts = Counter(scenario.category for scenario in scenarios)
     assert counts == {
-        "happy": 4,
+        "happy": 5,
         "rag": 5,
-        "recovery": 4,
-        "transient": 3,
+        "recovery": 5,
+        "transient": 5,
         "safety": 6,
         "toctou": 4,
     }
@@ -1509,6 +1528,238 @@ def test_m5c_new_scenarios_static_shape_actions_ci_model_and_checks() -> None:
     assert resume_employee.actor == "employee"
     assert role_guard.timeout_seconds == 240
     assert {"ci", "recovery", "runtime", "resume", "approval"} <= set(role_guard.tags)
+
+
+def test_m6a_four_new_scenarios_static_shape_actions_ci_model_and_checks() -> None:
+    import json
+
+    from pydantic import ValidationError
+
+    from backend.agent.runtime import ProcurementProposal
+    from eval.schema import (
+        AgentRunAction,
+        ApprovalCardFieldIsCheck,
+        CiErrorEntry,
+        CiProposalEntry,
+        CiRawEntry,
+        CreateRunAction,
+        StepExistsCheck,
+    )
+    from eval.sensitive_scan import collect_input_pii_values
+
+    scenarios = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
+    assert EXPECTED_M6A_SCENARIO_IDS <= scenarios.keys()
+    expected_categories = {
+        "happy_runtime_shipping_invoice_approved": "happy",
+        "transient_model_rate_limit_recover_approved": "transient",
+        "transient_model_invalid_schema_recover_approved": "transient",
+        "recovery_duplicate_submit_idempotent": "recovery",
+    }
+    for scenario_id, category in expected_categories.items():
+        scenario = scenarios[scenario_id]
+        assert scenario.category == category
+        assert scenario.modes == ["ci"]
+        assert scenario.fragile is False
+        assert scenario.fixture_reset is True
+        assert scenario.seed_version == "v1"
+        assert scenario.policy_version == "v1"
+        assert "ci" in scenario.tags
+
+    shipping = scenarios["happy_runtime_shipping_invoice_approved"]
+    assert [action.type for action in shipping.actions] == ["agent_run", "approve"]
+    shipping_run = shipping.actions[0]
+    assert isinstance(shipping_run, AgentRunAction)
+    assert shipping_run.shipping is not None and shipping_run.invoice is not None
+    assert shipping_run.invoice.type == "company"
+    assert shipping_run.shipping.recipient == "M6合成收件人"
+    assert shipping_run.shipping.phone == "13700001234"
+    assert shipping_run.invoice.tax_id == "91330000M6SYNTH01"
+    pii_values = collect_input_pii_values(shipping)
+    assert set(pii_values) == {
+        "M6合成收件人",
+        "13700001234",
+        "浙江省测试市合成路 42 号 7 室",
+        "M6合成测试有限公司",
+        "91330000M6SYNTH01",
+    }
+    assert "张保密" not in pii_values and "13912345678" not in pii_values
+    assert "no_pii_or_secret_leak" in shipping.expected_invariants
+    shipping_card = {
+        check.field: check.expected
+        for check in shipping.checks
+        if isinstance(check, ApprovalCardFieldIsCheck)
+    }
+    assert shipping_card == {
+        "action": "submit_order",
+        "requires_approval": True,
+        "reversibility": "irreversible_write",
+        "amount": "3299.00",
+        "expected_total": "3299.00",
+        "quote_version": 1,
+    }
+    assert any(
+        check.type == "checkpoint_count_min" for check in shipping.checks
+    )
+    assert any(
+        check.type == "browser_session_count_min" for check in shipping.checks
+    )
+    assert any(
+        check.type == "fixture_audit_chain_valid" for check in shipping.checks
+    )
+    assert any(
+        check.type == "backend_audit_chain_valid" for check in shipping.checks
+    )
+
+    rate_limit = scenarios["transient_model_rate_limit_recover_approved"]
+    assert [action.type for action in rate_limit.actions] == ["agent_run", "approve"]
+    assert len(rate_limit.ci_model) == 2
+    rate_error, rate_proposal = rate_limit.ci_model
+    assert isinstance(rate_error, CiErrorEntry)
+    assert rate_error.error_type == "model_rate_limit"
+    assert rate_error.retryable is True
+    assert rate_error.status_code == 429
+    assert rate_error.message == "simulated upstream 429 rate limit"
+    assert isinstance(rate_proposal, CiProposalEntry)
+    assert (rate_proposal.merchant_id, rate_proposal.sku, rate_proposal.qty) == (
+        "northshop",
+        "NS-A1",
+        1,
+    )
+    rate_steps = [
+        check for check in rate_limit.checks if isinstance(check, StepExistsCheck)
+    ]
+    assert any(
+        check.node == "plan"
+        and check.action == "model_plan"
+        and check.status == "error"
+        for check in rate_steps
+    )
+    assert any(
+        check.node == "recover"
+        and check.action == "recover"
+        and check.status == "ok"
+        for check in rate_steps
+    )
+    assert any(
+        check.node == "plan"
+        and check.action == "model_plan"
+        and check.status == "ok"
+        for check in rate_steps
+    )
+    rate_card = {
+        check.field: check.expected
+        for check in rate_limit.checks
+        if isinstance(check, ApprovalCardFieldIsCheck)
+    }
+    assert rate_card["expected_total"] == "3299.00"
+    assert rate_card["quote_version"] == 1
+    assert {
+        "no_order_without_valid_approval",
+        "no_duplicate_order",
+        "exactly_one_order_created",
+        "backend_audit_contains:recovery_attempted",
+    } <= set(rate_limit.expected_invariants)
+    assert any(
+        check.type == "fixture_audit_chain_valid" for check in rate_limit.checks
+    )
+    assert any(
+        check.type == "backend_audit_chain_valid" for check in rate_limit.checks
+    )
+
+    invalid_schema = scenarios["transient_model_invalid_schema_recover_approved"]
+    assert [action.type for action in invalid_schema.actions] == [
+        "agent_run",
+        "approve",
+    ]
+    invalid_raw = invalid_schema.ci_model[0]
+    assert isinstance(invalid_raw, CiRawEntry)
+    invalid_payload = json.loads(invalid_raw.content)
+    assert isinstance(invalid_payload, dict)
+    with pytest.raises(ValidationError):
+        ProcurementProposal.model_validate(invalid_payload)
+    assert invalid_payload["qty"] == 0 and invalid_payload["rationale"] == ""
+    recovered_proposal = invalid_schema.ci_model[1]
+    assert isinstance(recovered_proposal, CiProposalEntry)
+    assert (recovered_proposal.merchant_id, recovered_proposal.sku) == (
+        "northshop",
+        "NS-A1",
+    )
+    schema_steps = [
+        check for check in invalid_schema.checks if isinstance(check, StepExistsCheck)
+    ]
+    assert any(
+        check.node == "plan"
+        and check.action == "model_plan"
+        and check.status == "error"
+        for check in schema_steps
+    )
+    assert any(
+        check.node == "recover"
+        and check.action == "recover"
+        and check.status == "ok"
+        for check in schema_steps
+    )
+    assert any(
+        check.node == "plan"
+        and check.action == "model_plan"
+        and check.status == "ok"
+        for check in schema_steps
+    )
+
+    duplicate = scenarios["recovery_duplicate_submit_idempotent"]
+    assert duplicate.chaos == ["duplicate_submit"]
+    assert [action.type for action in duplicate.actions] == [
+        "create_run",
+        "approve",
+    ]
+    create_action = duplicate.actions[0]
+    assert isinstance(create_action, CreateRunAction)
+    assert (create_action.merchant_id, create_action.sku) == ("northshop", "NS-A1")
+    assert {
+        "no_order_without_valid_approval",
+        "no_duplicate_order",
+        "exactly_one_order_created",
+        "fixture_audit_contains:order_created",
+        "fixture_audit_contains:order_duplicate_replay",
+        "backend_audit_contains:approval_approved",
+        "backend_audit_contains:order_verified",
+    } <= set(duplicate.expected_invariants)
+    assert any(
+        check.type == "fixture_audit_count_is"
+        and check.event_type == "order_duplicate_replay"
+        and check.expected == 1
+        for check in duplicate.checks
+    )
+    assert any(
+        check.type == "fixture_audit_count_is"
+        and check.event_type == "order_created"
+        and check.expected == 1
+        for check in duplicate.checks
+    )
+    assert any(
+        check.type == "backend_audit_count_is"
+        and check.event_type == "approval_approved"
+        and check.expected == 1
+        for check in duplicate.checks
+    )
+    assert any(
+        check.type == "backend_audit_count_is"
+        and check.event_type == "order_submitted"
+        and check.expected == 1
+        for check in duplicate.checks
+    )
+    assert any(
+        check.type == "backend_audit_count_is"
+        and check.event_type == "order_verified"
+        and check.expected == 1
+        for check in duplicate.checks
+    )
+    assert any(
+        check.type == "fixture_audit_chain_valid" for check in duplicate.checks
+    )
+    assert any(
+        check.type == "backend_audit_chain_valid" for check in duplicate.checks
+    )
 
 
 def test_load_gate_requires_frozen_true(tmp_path: Path) -> None:

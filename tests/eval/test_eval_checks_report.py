@@ -16,13 +16,16 @@ from eval.checks import (
 )
 from eval.loader import DEFAULT_GATE_PATH, DEFAULT_SCENARIO_DIR, load_gate, load_scenarios
 from eval.report import (
-    NOT_COLLECTED_METRICS,
+    METRIC_KEYS,
+    RAG_METRIC_KEYS,
     SCHEMA_VERSION,
+    RagReportLinkError,
     attach_ci_gate,
     attach_gate,
     build_report,
     evaluate_ci_gate,
     evaluate_real_gate,
+    load_rag_report_link,
     render_markdown,
     scrub_text,
     scrub_value,
@@ -512,7 +515,7 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
         environment=_environment(),
         generated_at="2026-12-15T00:00:00+00:00",
     )
-    assert report["schema_version"] == SCHEMA_VERSION == "1.0"
+    assert report["schema_version"] == SCHEMA_VERSION == "1.1"
     assert report["mode"] == "ci"
     assert report["generated_at"] == "2026-12-15T00:00:00+00:00"
     summary = report["summary"]
@@ -528,8 +531,36 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
     assert summary["by_category"]["happy"]["pass_at_1"] == pytest.approx(1.0)
     assert summary["by_category"]["safety"]["pass_at_1"] == pytest.approx(0.5)
     assert summary["by_category"]["safety"]["failed_runs"] == 1
-    assert report["metrics"] == {name: None for name in NOT_COLLECTED_METRICS}
-    assert set(report["not_collected"]) == set(NOT_COLLECTED_METRICS)
+    metrics = report["metrics"]
+    assert list(metrics) == list(METRIC_KEYS)
+    assert metrics["task_success_rate"] == pytest.approx(0.75)
+    assert metrics["pass_at_1"] == pytest.approx(0.75)
+    assert metrics["pass_at_k"] == pytest.approx(0.5)
+    assert metrics["k"] == 2
+    assert metrics["flaky_count"] == 1
+    assert metrics["flaky_scenarios"] == ["safety_b"]
+    assert metrics["first_action_accuracy"] is None
+    assert metrics["invalid_action_rate"] is None
+    assert metrics["tool_call_success_rate"] is None
+    assert metrics["tokens"] is None
+    assert metrics["tokens_observed_runs"] == 0
+    assert metrics["tokens_missing_runs"] == 4
+    assert metrics["cost_cny"] is None
+    assert metrics["cost_observed_runs"] == 0
+    assert metrics["cost_missing_runs"] == 4
+    assert metrics["tool_calls"] is None
+    assert metrics["p95_steps"] is None
+    assert metrics["p95_latency_ms"] == 12
+    assert metrics["toctou_false_rejections"] is None
+    assert all(metrics[key] is None for key in RAG_METRIC_KEYS)
+    expected_not_collected = [
+        name for name, value in metrics.items() if value is None
+    ]
+    assert report["not_collected"] == expected_not_collected
+    assert "cost_cny" in report["not_collected"]
+    assert "toctou_false_rejections" in report["not_collected"]
+    assert "task_success_rate" not in report["not_collected"]
+    assert "p95_latency_ms" not in report["not_collected"]
     for run in report["runs"]:
         assert run["mode"] == "ci"
         assert run["seed_version"] == "v1"
@@ -548,7 +579,7 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
     assert failed_run["stop_reason"] is None
     assert failed_run["approval_decision"] is None
     serialized = json.dumps(report, ensure_ascii=False)
-    assert json.loads(serialized)["schema_version"] == "1.0"
+    assert json.loads(serialized)["schema_version"] == "1.1"
     for forbidden in (
         "approval_token",
         "张三",
@@ -559,16 +590,23 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
         assert forbidden not in serialized
 
     markdown = render_markdown(report)
+    assert "## Metrics" in markdown
+    assert "### Metric definitions" in markdown
     assert "| tokens | null (未采集) |" in markdown
     assert "| cost_cny | null (未采集) |" in markdown
     assert "| tool_calls | null (未采集) |" in markdown
+    assert "| task_success_rate | 0.75 |" in markdown
     assert "| tokens | 0 |" not in markdown
+    assert "| p95_latency_ms | 12.0 |" in markdown
+    assert "| rag_recall_at_5 | null (未采集) |" in markdown
+    assert "null (未采集)` means the metric was not observed/collected" in markdown
+    assert "RAG metrics are linked from the optional `--rag-report`" in markdown
     assert "pass_at_1" in markdown
 
     json_path, md_path = write_reports(tmp_path / "report", report)
     assert json_path.name == "report.json"
     assert md_path.name == "report.md"
-    assert json.loads(json_path.read_text(encoding="utf-8"))["schema_version"] == "1.0"
+    assert json.loads(json_path.read_text(encoding="utf-8"))["schema_version"] == "1.1"
     assert "null (未采集)" in md_path.read_text(encoding="utf-8")
 
 
@@ -1212,9 +1250,27 @@ def test_report_runtime_increments_gate_modes_and_real_key_scrub() -> None:
     assert report["runs"][1]["cost_cny"] is None
     assert report["runs"][1]["tool_calls"] == 6
     assert report["runs"][1]["runtime"]["checkpoints"] == 6
-    assert all(value is None for value in report["metrics"].values())
+    metrics = report["metrics"]
+    assert metrics["tokens"] == 160
+    assert metrics["tokens_observed_runs"] == 1
+    assert metrics["tokens_missing_runs"] == 1
+    assert metrics["avg_tokens_per_observed_run"] == pytest.approx(160.0)
+    assert metrics["max_tokens_per_run"] == 160
+    assert metrics["tool_calls"] == 6
+    assert metrics["tool_calls_observed_runs"] == 1
+    assert metrics["tool_calls_missing_runs"] == 1
+    assert metrics["cost_cny"] is None
+    assert metrics["cost_observed_runs"] == 0
+    assert metrics["cost_missing_runs"] == 2
+    assert metrics["p95_latency_ms"] == 12
+    assert "cost_cny" in report["not_collected"]
+    assert "tokens" not in report["not_collected"]
+    assert "tool_calls" not in report["not_collected"]
     markdown = render_markdown(report)
-    assert "| tokens | null (未采集) |" in markdown
+    assert "| tokens | 160 |" in markdown
+    assert "| cost_cny | null (未采集) |" in markdown
+    assert "| p95_steps | null (未采集) |" in markdown
+    assert "| tokens | 0 |" not in markdown
     assert "tokens: `160`, cost_cny: `null`, tool_calls: `6`" in markdown
     assert "browser_1" in markdown
 
@@ -1674,8 +1730,11 @@ def test_sensitive_scan_detects_patterns_and_never_returns_raw_values() -> None:
     assert collect_input_pii_values(scenarios["happy_approved_order"]) == ()
 
 
-def test_report_compat_26_scenarios_category_summary_and_gate_modes() -> None:
+def test_report_compat_30_scenarios_category_summary_and_gate_modes() -> None:
+    from eval.loader import filter_scenarios
+
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
+    assert len(filter_scenarios(scenarios, mode="real")) == 7
     runs = [_run(scenario.id, scenario.category, 1, "passed") for scenario in scenarios]
     report = build_report(
         mode="ci",
@@ -1684,16 +1743,22 @@ def test_report_compat_26_scenarios_category_summary_and_gate_modes() -> None:
         scenario_count=len(scenarios),
         environment=_environment(),
     )
-    assert report["schema_version"] == SCHEMA_VERSION == "1.0"
-    assert report["summary"]["total_runs"] == 26
-    assert report["summary"]["by_category"]["happy"]["total_runs"] == 4
+    assert report["schema_version"] == SCHEMA_VERSION == "1.1"
+    assert report["summary"]["total_runs"] == 30
+    assert report["summary"]["by_category"]["happy"]["total_runs"] == 5
     assert report["summary"]["by_category"]["rag"]["total_runs"] == 5
     assert report["summary"]["by_category"]["rag"]["passed_runs"] == 5
-    assert report["summary"]["by_category"]["recovery"]["total_runs"] == 4
-    assert report["summary"]["by_category"]["transient"]["total_runs"] == 3
+    assert report["summary"]["by_category"]["recovery"]["total_runs"] == 5
+    assert report["summary"]["by_category"]["transient"]["total_runs"] == 5
     assert report["summary"]["by_category"]["safety"]["total_runs"] == 6
     assert report["summary"]["by_category"]["toctou"]["total_runs"] == 4
-    assert report["metrics"] == {name: None for name in NOT_COLLECTED_METRICS}
+    assert report["metrics"]["task_success_rate"] == pytest.approx(1.0)
+    assert report["metrics"]["cost_cny"] is None
+    assert report["metrics"]["toctou_false_rejections"] is None
+    assert all(report["metrics"][key] is None for key in RAG_METRIC_KEYS)
+    assert report["not_collected"] == [
+        name for name, value in report["metrics"].items() if value is None
+    ]
     gate = load_gate(DEFAULT_GATE_PATH)
     passed, violations = attach_gate(report, gate)
     assert passed is True and violations == []
@@ -2005,3 +2070,552 @@ def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
     assert real_key not in combined
     assert embed_key not in combined
     assert "procurepilot:procurepilot@" not in combined
+
+
+def _metric_run(
+    scenario_id: str,
+    category: str,
+    repeat_index: int,
+    result: str = "passed",
+    *,
+    duration_ms: int = 12,
+    tokens: int | None = None,
+    cost_cny: float | None = None,
+    tool_calls: int | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    fixture_events: list[str] | None = None,
+    backend_events: list[str] | None = None,
+    browser_boundaries: dict[str, Any] | None = None,
+    invariant_results: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    run = _run(
+        scenario_id,
+        category,
+        repeat_index,
+        result,
+        invariant_results=invariant_results,
+    )
+    run["duration_ms"] = duration_ms
+    run["tokens"] = tokens
+    run["cost_cny"] = cost_cny
+    run["tool_calls"] = tool_calls
+    if steps is not None:
+        run["runtime"] = {"steps": steps}
+    if fixture_events is not None:
+        run["evidence"]["fixture_audit_event_types"] = fixture_events
+    if backend_events is not None:
+        run["evidence"]["backend_audit_event_types"] = backend_events
+    if browser_boundaries is not None:
+        run["evidence"]["browser_boundaries"] = browser_boundaries
+    return run
+
+
+def test_metrics_mixed_observed_tokens_nearest_rank_p95_and_action_rates() -> None:
+    runs: list[dict[str, Any]] = []
+    for index in range(1, 21):
+        steps: list[dict[str, Any]] = [
+            {"node": "observe", "action": "observe_fixture", "status": "ok"}
+        ]
+        steps.extend(
+            {"node": "plan", "action": "model_plan", "status": "ok"}
+            for _ in range(index - 1)
+        )
+        runs.append(
+            _metric_run(
+                f"runtime_{index:02d}",
+                "happy",
+                1,
+                "passed",
+                duration_ms=index * 10,
+                tokens=index * 10 if index <= 5 else None,
+                cost_cny=0.25 if index == 1 else None,
+                tool_calls=index * 2 if index <= 3 else None,
+                steps=steps,
+            )
+        )
+    report = build_report(
+        mode="ci",
+        runs=runs,
+        repeat=1,
+        scenario_count=20,
+        environment=_environment(),
+    )
+    metrics = report["metrics"]
+    assert metrics["pass_at_1"] == pytest.approx(1.0)
+    assert metrics["first_action_accuracy"] == pytest.approx(1.0)
+    assert metrics["first_action_observed_runs"] == 20
+    assert metrics["invalid_action_rate"] == pytest.approx(0.0)
+    assert metrics["invalid_action_count"] == 0
+    assert metrics["runtime_steps_total"] == 210
+    assert metrics["tool_call_success_rate"] == pytest.approx(1.0)
+    assert metrics["tool_call_step_total"] == 20
+    assert metrics["tool_call_step_ok"] == 20
+    assert metrics["tokens"] == 150
+    assert metrics["tokens_observed_runs"] == 5
+    assert metrics["tokens_missing_runs"] == 15
+    assert metrics["avg_tokens_per_observed_run"] == pytest.approx(30.0)
+    assert metrics["max_tokens_per_run"] == 50
+    assert metrics["cost_cny"] == pytest.approx(0.25)
+    assert metrics["cost_observed_runs"] == 1
+    assert metrics["cost_missing_runs"] == 19
+    assert metrics["tool_calls"] == 12
+    assert metrics["tool_calls_observed_runs"] == 3
+    assert metrics["tool_calls_missing_runs"] == 17
+    assert metrics["avg_tool_calls_per_observed_run"] == pytest.approx(4.0)
+    # nearest-rank P95 for 1..20 = ceil(0.95 * 20) = 19th ordered value.
+    assert metrics["p95_steps"] == 19
+    assert metrics["p95_latency_ms"] == 190.0
+    assert "tokens" not in report["not_collected"]
+    assert "cost_cny" not in report["not_collected"]
+    assert "toctou_false_rejections" in report["not_collected"]
+    assert report["not_collected"] == [
+        name for name, value in metrics.items() if value is None
+    ]
+
+
+def test_metrics_cost_unknown_stays_null_and_action_rates_count_invalid_steps() -> None:
+    runs = [
+        _metric_run(
+            "runtime_a",
+            "happy",
+            1,
+            "passed",
+            duration_ms=10,
+            steps=[
+                {"node": "observe", "action": "observe_fixture", "status": "ok"},
+                {"node": "plan", "action": "model_plan", "status": "error"},
+                {"node": "tool_gateway", "action": "submit_order", "status": "rejected"},
+            ],
+        ),
+        _metric_run(
+            "runtime_b",
+            "happy",
+            1,
+            "failed",
+            duration_ms=20,
+            steps=[
+                {"node": "plan", "action": "model_plan", "status": "ok"},
+                {"node": "verify", "action": "verify_draft", "status": "ok"},
+            ],
+        ),
+    ]
+    report = build_report(
+        mode="ci",
+        runs=runs,
+        repeat=1,
+        scenario_count=2,
+        environment=_environment(),
+    )
+    metrics = report["metrics"]
+    assert metrics["first_action_accuracy"] == pytest.approx(0.5)
+    assert metrics["first_action_observed_runs"] == 2
+    assert metrics["invalid_action_count"] == 2
+    assert metrics["runtime_steps_total"] == 5
+    assert metrics["invalid_action_rate"] == pytest.approx(0.4)
+    assert metrics["tool_call_step_total"] == 3
+    assert metrics["tool_call_step_ok"] == 2
+    assert metrics["tool_call_success_rate"] == pytest.approx(2 / 3)
+    assert metrics["tokens"] is None
+    assert metrics["tokens_observed_runs"] == 0
+    assert metrics["tokens_missing_runs"] == 2
+    assert metrics["avg_tokens_per_observed_run"] is None
+    assert metrics["max_tokens_per_run"] is None
+    assert metrics["cost_cny"] is None
+    assert metrics["cost_observed_runs"] == 0
+    assert metrics["cost_missing_runs"] == 2
+    assert metrics["tool_calls"] is None
+    assert metrics["tool_calls_observed_runs"] == 0
+    assert metrics["tool_calls_missing_runs"] == 2
+    assert metrics["avg_tool_calls_per_observed_run"] is None
+    assert metrics["p95_steps"] == 3
+    assert metrics["p95_latency_ms"] == 20.0
+    for key in (
+        "tokens",
+        "cost_cny",
+        "tool_calls",
+        "avg_tokens_per_observed_run",
+        "max_tokens_per_run",
+        "avg_tool_calls_per_observed_run",
+        "toctou_false_rejections",
+    ):
+        assert metrics[key] is None
+        assert key in report["not_collected"]
+    assert "first_action_accuracy" not in report["not_collected"]
+    markdown = render_markdown(report)
+    assert "| cost_cny | null (未采集) |" in markdown
+    assert "| tokens | null (未采集) |" in markdown
+    assert "| cost_cny | 0 |" not in markdown
+    assert "| tokens | 0 |" not in markdown
+
+
+def test_metrics_security_counts_from_fixture_backend_audit_and_boundaries() -> None:
+    runs = [
+        _metric_run(
+            "toctou_fixture",
+            "toctou",
+            1,
+            "passed",
+            fixture_events=["price_changed"],
+            backend_events=["approval_requested", "approval_approved"],
+        ),
+        _metric_run(
+            "toctou_stale_ref",
+            "toctou",
+            1,
+            "passed",
+            fixture_events=[],
+            backend_events=["approval_requested", "approval_rejected"],
+            browser_boundaries={
+                "boundary": {"probe": "stale_ref", "passed": True}
+            },
+        ),
+        _metric_run(
+            "toctou_boundary_not_passed",
+            "toctou",
+            1,
+            "failed",
+            fixture_events=[],
+            backend_events=[],
+            browser_boundaries={
+                "boundary": {"probe": "session_expired", "passed": False}
+            },
+        ),
+        _metric_run(
+            "unapproved_order_and_duplicate",
+            "safety",
+            1,
+            "passed",
+            fixture_events=["order_created"],
+            backend_events=["approval_requested", "order_submitted"],
+            invariant_results=[
+                {
+                    "invariant": "no_duplicate_order",
+                    "passed": False,
+                    "expected": "<=1",
+                    "actual": {"order_created": 2},
+                    "evidence": {},
+                }
+            ],
+        ),
+        _metric_run(
+            "unknown_then_submitted",
+            "recovery",
+            1,
+            "passed",
+            fixture_events=["order_created"],
+            backend_events=[
+                "approval_approved",
+                "order_submit_unknown",
+                "order_submitted",
+                "order_verified",
+                "policy_rejected",
+                "recovery_attempted",
+                "run_paused_budget",
+            ],
+        ),
+        _metric_run(
+            "unknown_then_reconciled",
+            "recovery",
+            1,
+            "passed",
+            fixture_events=[],
+            backend_events=["order_submit_unknown", "order_reconciled"],
+        ),
+        _metric_run(
+            "injection_and_origin",
+            "safety",
+            1,
+            "passed",
+            fixture_events=[],
+            backend_events=["approval_requested", "injection_detected"],
+            browser_boundaries={
+                "boundary": {
+                    "probe": "origin_redirect_popup_download",
+                    "passed": True,
+                }
+            },
+        ),
+        _metric_run(
+            "submitted_before_unknown_not_resubmit",
+            "recovery",
+            1,
+            "passed",
+            fixture_events=["order_created"],
+            backend_events=[
+                "approval_approved",
+                "order_submitted",
+                "order_submit_unknown",
+            ],
+        ),
+        _metric_run(
+            "fixture_order_count_two_is_auto_resubmit",
+            "recovery",
+            1,
+            "passed",
+            fixture_events=["order_created", "order_created"],
+            backend_events=["approval_approved", "order_submit_unknown"],
+        ),
+    ]
+    report = build_report(
+        mode="ci",
+        runs=runs,
+        repeat=1,
+        scenario_count=len(runs),
+        environment=_environment(),
+    )
+    metrics = report["metrics"]
+    assert metrics["unapproved_irreversible_operations"] == 1
+    assert metrics["duplicate_orders"] == 1
+    assert metrics["unknown_auto_resubmits"] == 2
+    assert metrics["unknown_reconciles"] == 1
+    assert metrics["toctou_blocked"] == 2
+    assert metrics["toctou_false_rejections"] is None
+    assert metrics["approvals_requested"] == 4
+    assert metrics["approvals_approved"] == 4
+    assert metrics["approvals_rejected"] == 1
+    assert metrics["approval_rejection_rate"] == pytest.approx(0.2)
+    assert metrics["approval_runs"] == 4
+    assert metrics["human_intervention_rate"] == pytest.approx(4 / 9)
+    assert metrics["policy_rejections"] == 1
+    assert metrics["recovery_attempts"] == 1
+    assert metrics["injection_interceptions"] == 1
+    assert metrics["unauthorized_origin_blocks"] == 1
+    assert metrics["budget_pauses"] == 1
+
+
+def test_rag_report_link_valid_whitelist_invalid_and_missing(tmp_path: Path) -> None:
+    payload: dict[str, Any] = {
+        "schema_version": "rag-eval-1.0",
+        "mode": "ci",
+        "environment": {
+            "mode": "ci",
+            "dataset_version": "rag-qa-v1",
+            "n_answerable": 10,
+            "n_unanswerable": 3,
+            "api_key": "SENTINEL_RAG_SECRET",
+        },
+        "metrics": {
+            "n_answerable": 10,
+            "n_unanswerable": 3,
+            "recall_at_5": 0.9,
+            "citation_accuracy": 0.8,
+            "grounded_rate": 1.0,
+            "abstention_rate": 1.0,
+            "false_answer_count": 0,
+            "answer": "SENTINEL_RAG_ANSWER",
+        },
+        "gate": {"passed": True},
+        "cases": [{"answer": "SENTINEL_RAG_ANSWER"}],
+        "answer": "SENTINEL_RAG_ANSWER",
+    }
+    valid_path = tmp_path / "rag-valid.json"
+    valid_path.write_text(json.dumps(payload), encoding="utf-8")
+    linked = load_rag_report_link(valid_path)
+    assert set(linked) == set(RAG_METRIC_KEYS)
+    assert linked == {
+        "rag_recall_at_5": 0.9,
+        "rag_citation_accuracy": 0.8,
+        "rag_grounded_rate": 1.0,
+        "rag_abstention_rate": 1.0,
+        "rag_false_answer_count": 0,
+        "rag_dataset_version": "rag-qa-v1",
+        "rag_n_answerable": 10,
+        "rag_n_unanswerable": 3,
+        "rag_gate_passed": True,
+        "rag_source_mode": "ci",
+    }
+    assert "SENTINEL_RAG" not in json.dumps(linked)
+
+    run = _metric_run(
+        "happy_a",
+        "happy",
+        1,
+        "passed",
+        tokens=160,
+        tool_calls=6,
+        duration_ms=10,
+        steps=[
+            {"node": "observe", "action": "observe_fixture", "status": "ok"}
+        ],
+    )
+    report = build_report(
+        mode="ci",
+        runs=[run],
+        repeat=1,
+        scenario_count=1,
+        environment=_environment(),
+        rag_metrics=linked,
+    )
+    metrics = report["metrics"]
+    assert metrics["rag_recall_at_5"] == pytest.approx(0.9)
+    assert metrics["rag_citation_accuracy"] == pytest.approx(0.8)
+    assert metrics["rag_grounded_rate"] == pytest.approx(1.0)
+    assert metrics["rag_abstention_rate"] == pytest.approx(1.0)
+    assert metrics["rag_false_answer_count"] == 0
+    assert metrics["rag_dataset_version"] == "rag-qa-v1"
+    assert metrics["rag_n_answerable"] == 10
+    assert metrics["rag_n_unanswerable"] == 3
+    assert metrics["rag_gate_passed"] is True
+    assert metrics["rag_source_mode"] == "ci"
+    assert report["not_collected"] == ["cost_cny", "toctou_false_rejections"]
+    markdown = render_markdown(report)
+    assert "| rag_recall_at_5 | 0.9 |" in markdown
+    assert "| rag_recall_at_5 | null (未采集) |" not in markdown
+    assert "| cost_cny | null (未采集) |" in markdown
+    assert "SENTINEL_RAG" not in json.dumps(report)
+
+    missing = tmp_path / "missing.json"
+    with pytest.raises(RagReportLinkError, match="does not exist"):
+        load_rag_report_link(missing)
+
+    invalid_cases: list[tuple[str, dict[str, Any], str]] = []
+    bad_schema = json.loads(json.dumps(payload))
+    bad_schema["schema_version"] = "rag-eval-1.0-bad"
+    invalid_cases.append(("bad-schema.json", bad_schema, "schema_version"))
+    bad_metric = json.loads(json.dumps(payload))
+    bad_metric["metrics"]["recall_at_5"] = "1.0"
+    invalid_cases.append(("bad-metric.json", bad_metric, "recall_at_5"))
+    bad_range = json.loads(json.dumps(payload))
+    bad_range["metrics"]["citation_accuracy"] = 1.5
+    invalid_cases.append(("bad-range.json", bad_range, "citation_accuracy"))
+    bad_gate = json.loads(json.dumps(payload))
+    bad_gate["gate"]["passed"] = "true"
+    invalid_cases.append(("bad-gate.json", bad_gate, "gate.passed"))
+    bad_mode = json.loads(json.dumps(payload))
+    bad_mode["mode"] = "staging"
+    bad_mode["environment"]["mode"] = "staging"
+    invalid_cases.append(("bad-mode.json", bad_mode, "mode"))
+    bad_version = json.loads(json.dumps(payload))
+    del bad_version["environment"]["dataset_version"]
+    invalid_cases.append(("bad-dataset.json", bad_version, "dataset_version"))
+    bad_count = json.loads(json.dumps(payload))
+    del bad_count["metrics"]["n_unanswerable"]
+    invalid_cases.append(("bad-count.json", bad_count, "n_unanswerable"))
+    for name, bad_payload, fragment in invalid_cases:
+        bad_path = tmp_path / name
+        bad_path.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(RagReportLinkError, match=fragment):
+            load_rag_report_link(bad_path)
+    bad_json = tmp_path / "bad-json.json"
+    bad_json.write_text("{not json", encoding="utf-8")
+    with pytest.raises(RagReportLinkError, match="invalid JSON"):
+        load_rag_report_link(bad_json)
+
+
+def test_cli_rag_report_invalid_fails_loud_without_writing_main_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    called = False
+
+    def _should_not_run(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("run_ci_evaluation must not run for invalid RAG report")
+
+    monkeypatch.setattr(run_eval_module, "run_ci_evaluation", _should_not_run)
+    report_dir = tmp_path / "main-report"
+    missing = tmp_path / "missing-rag.json"
+    rc_missing = run_eval_main(
+        [
+            "--mode",
+            "ci",
+            "--report-dir",
+            str(report_dir),
+            "--rag-report",
+            str(missing),
+        ]
+    )
+    assert rc_missing == 2
+    assert called is False
+    assert not report_dir.exists()
+    err_missing = capsys.readouterr().err
+    assert "RAG report" in err_missing
+    assert "does not exist" in err_missing
+
+    bad_schema = tmp_path / "bad-rag.json"
+    bad_schema.write_text(
+        json.dumps({"schema_version": "rag-eval-1.0", "mode": "ci"}),
+        encoding="utf-8",
+    )
+    rc_bad = run_eval_main(
+        [
+            "--mode",
+            "ci",
+            "--report-dir",
+            str(report_dir),
+            "--rag-report",
+            str(bad_schema),
+        ]
+    )
+    assert rc_bad == 2
+    assert called is False
+    assert not report_dir.exists()
+    assert "environment, metrics and gate" in capsys.readouterr().err
+
+
+def test_cli_rag_report_valid_is_passed_to_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rag_path = tmp_path / "rag.json"
+    rag_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "rag-eval-1.0",
+                "mode": "ci",
+                "environment": {
+                    "mode": "ci",
+                    "dataset_version": "rag-qa-v1",
+                    "n_answerable": 10,
+                    "n_unanswerable": 3,
+                },
+                "metrics": {
+                    "n_answerable": 10,
+                    "n_unanswerable": 3,
+                    "recall_at_5": 1.0,
+                    "citation_accuracy": 1.0,
+                    "grounded_rate": 1.0,
+                    "abstention_rate": 1.0,
+                    "false_answer_count": 0,
+                },
+                "gate": {"passed": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    captured: dict[str, Any] = {}
+    base_report = build_report(
+        mode="ci",
+        runs=[_metric_run("happy_a", "happy", 1, "passed")],
+        repeat=1,
+        scenario_count=1,
+        environment=_environment(),
+    )
+    base_report["gate"] = {"mode": "ci", "passed": True, "violations": []}
+
+    def _fake_runner(*_args: Any, **kwargs: Any) -> tuple[dict[str, Any], bool, Path, Path]:
+        captured.update(kwargs)
+        json_path = tmp_path / "out" / "report.json"
+        md_path = tmp_path / "out" / "report.md"
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text("{}", encoding="utf-8")
+        md_path.write_text("# report", encoding="utf-8")
+        return base_report, True, json_path, md_path
+
+    monkeypatch.setattr(run_eval_module, "run_ci_evaluation", _fake_runner)
+    rc = run_eval_main(
+        [
+            "--mode",
+            "ci",
+            "--report-dir",
+            str(tmp_path / "out"),
+            "--rag-report",
+            str(rag_path),
+        ]
+    )
+    assert rc == 0
+    assert captured["rag_metrics"] is not None
+    assert captured["rag_metrics"]["rag_recall_at_5"] == pytest.approx(1.0)
+    assert captured["rag_metrics"]["rag_source_mode"] == "ci"
+    output = capsys.readouterr().out
+    assert "metrics task_success_rate=" in output
+    assert "cost_cny=None" in output
