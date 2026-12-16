@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import socket
+import tempfile
 import threading
 import time
 import uuid
@@ -172,6 +173,9 @@ def _clear_backend_tables(url: str) -> None:
             connection.execute(text("DELETE FROM approvals"))
             connection.execute(text("DELETE FROM steps"))
             connection.execute(text("DELETE FROM runs"))
+            tables = set(inspect(connection).get_table_names())
+            if "llm_usage_ledger" in tables:
+                connection.execute(text("DELETE FROM llm_usage_ledger"))
     finally:
         engine.dispose()
 
@@ -234,6 +238,11 @@ def _backend_settings(
         "rate_limit_create_run_max": 10000,
         "rate_limit_approval_max": 10000,
         "deepseek_api_key": "",
+        "embedding_provider": "fake",
+        "siliconflow_api_key": "",
+        "dashscope_api_key": "",
+        "chroma_mode": "persistent",
+        "chroma_persist_dir": tempfile.mkdtemp(prefix="procurepilot-mysql-chroma-"),
         "automation_event_sink": "null",
         "automation_event_log": "data/automation/test-events.jsonl",
     }

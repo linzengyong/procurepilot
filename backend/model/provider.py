@@ -80,6 +80,8 @@ class ModelResponse(BaseModel):
     reasoning_content_present: bool = False
     attempts: int = 1
     error: ModelErrorInfo | None = None
+    # Set by the gateway (backend/gateway) after a successful ledger write.
+    ledger_call_id: str | None = None
 
 
 class ModelProvider(Protocol):

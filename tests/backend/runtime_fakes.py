@@ -309,6 +309,11 @@ def runtime_backend(
     event_sink: AutomationEventSink | None = None,
     settings_overrides: dict[str, Any] | None = None,
     clock: Any | None = None,
+    embedding_provider: Any | None = None,
+    vector_store: Any | None = None,
+    model_call_layer: Any | None = None,
+    usage_ledger: Any | None = None,
+    policy_qa_service: Any | None = None,
 ) -> Iterator[tuple[TestClient, FastAPI, FakeFixtureClient, FakeBrowserFactory, ScriptedModelProvider | ModelProvider]]:
     settings = make_backend_settings(tmp_path, deepseek_api_key="")
     if settings_overrides:
@@ -318,6 +323,17 @@ def runtime_backend(
     )
     fixture = fixture_client or FakeFixtureClient(secret=settings.approval_signing_secret)
     factory = browser_factory or FakeBrowserFactory()
+    extra_kwargs: dict[str, Any] = {}
+    if embedding_provider is not None:
+        extra_kwargs["embedding_provider"] = embedding_provider
+    if vector_store is not None:
+        extra_kwargs["vector_store"] = vector_store
+    if model_call_layer is not None:
+        extra_kwargs["model_call_layer"] = model_call_layer
+    if usage_ledger is not None:
+        extra_kwargs["usage_ledger"] = usage_ledger
+    if policy_qa_service is not None:
+        extra_kwargs["policy_qa_service"] = policy_qa_service
     app = create_app(
         settings,
         fixture_client=fixture,
@@ -326,6 +342,7 @@ def runtime_backend(
         browser_session_factory=factory,
         event_sink=event_sink or NullEventSink(),
         clock=clock,
+        **extra_kwargs,
     )
     Base.metadata.create_all(app.state.engine)
     with TestClient(app) as client:

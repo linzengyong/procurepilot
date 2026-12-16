@@ -53,6 +53,7 @@ from backend.app.schemas import (
     AgentResumeRequest,
     AgentRunRequest,
 )
+from backend.gateway import ModelCallLayer
 from backend.integrations.events import (
     AutomationEventSink,
     emit_event_sync,
@@ -60,6 +61,7 @@ from backend.integrations.events import (
 )
 from backend.integrations.tools import ToolSource
 from backend.model.provider import ModelProvider
+from backend.rag.qa import PolicyQAService
 
 
 class AgentRuntimeService:
@@ -78,12 +80,16 @@ class AgentRuntimeService:
         clock: Callable[[], float] | None = None,
         runtime_clock: Callable[[], float] | None = None,
         browser_session_factory: BrowserSessionFactory | None = None,
+        model_call_layer: ModelCallLayer | None = None,
+        policy_qa_service: PolicyQAService | None = None,
     ) -> None:
         self.settings = settings
         self.engine = engine
         self.session_factory = session_factory
         self.fixture_client = fixture_client
         self.model_provider = model_provider
+        self.model_call_layer = model_call_layer
+        self.policy_qa_service = policy_qa_service
         self.event_sink = event_sink
         self.checkpointer = checkpointer
         self.clock = clock or time.time
@@ -106,6 +112,8 @@ class AgentRuntimeService:
             fixture_base_url=settings.fixture_base_url,
             checkpointer=checkpointer,
             clock=self.runtime_clock,
+            model_call_layer=model_call_layer,
+            policy_qa_service=policy_qa_service,
         )
 
     # ------------------------------------------------------------------ helpers
@@ -170,6 +178,16 @@ class AgentRuntimeService:
 
     def _set_result(self, run: Run, result: dict[str, Any]) -> None:
         run.result_json = canonical_json(result)
+
+    @staticmethod
+    def _recommendation_citations(
+        recommendation: dict[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        if isinstance(recommendation, dict):
+            value = recommendation.get("policy_citations")
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+        return []
 
     def _budget_json(self, run: Run) -> dict[str, Any]:
         if not run.budget_json:
@@ -507,8 +525,10 @@ class AgentRuntimeService:
                 )
             result["draft"] = draft_summary
             result.setdefault("order", None)
+            result.setdefault("policy_citations", [])
             if recommendation is not None:
                 result["recommendation"] = recommendation
+                result["policy_citations"] = self._recommendation_citations(recommendation)
             self._set_result(run, result)
             approval_id = generate_approval_id()
             payload_hash = str(draft["payload_hash"])
@@ -705,6 +725,7 @@ class AgentRuntimeService:
             result.pop("resume_pending", None)
             if recommendation is not None:
                 result["recommendation"] = recommendation
+                result["policy_citations"] = self._recommendation_citations(recommendation)
             self._set_result(run, result)
             self._append_step(
                 session,
@@ -795,6 +816,7 @@ class AgentRuntimeService:
                     "approval_id": approval_id,
                     "resume_count": resume_count,
                     "policy_decision": result.get("policy_decision"),
+                    "policy_citations": self._recommendation_citations(recommendation),
                 }
             )
             result.pop("error", None)
@@ -942,6 +964,7 @@ class AgentRuntimeService:
             result["error"] = safe_error
             if recommendation is not None:
                 result["recommendation"] = recommendation
+                result["policy_citations"] = self._recommendation_citations(recommendation)
             if draft is not None:
                 result["draft"] = draft
             result.pop("resume_pending", None)
@@ -1119,6 +1142,7 @@ class AgentRuntimeService:
             "resume_count": 0,
             "budget_pause_reason": None,
             "paused_at": None,
+            "policy_citations": [],
         }
         final_state: dict[str, Any]
         try:
@@ -1452,6 +1476,23 @@ class AgentRuntimeService:
             ).one_or_none()
             result = self._result(run)
             budget = self._budget_json(run)
+            recommendation = result.get("recommendation") or final_state.get(
+                "recommendation"
+            )
+            policy_citations: Any = result.get("policy_citations")
+            if not isinstance(policy_citations, list):
+                if isinstance(recommendation, dict) and isinstance(
+                    recommendation.get("policy_citations"), list
+                ):
+                    policy_citations = recommendation["policy_citations"]
+                elif isinstance(final_state.get("policy_citations"), list):
+                    policy_citations = final_state["policy_citations"]
+                else:
+                    policy_citations = []
+            if policy_citations and not isinstance(result.get("policy_citations"), list):
+                result["policy_citations"] = policy_citations
+                self._set_result(run, result)
+                session.commit()
             response: dict[str, Any] = {
                 "run_id": run_id,
                 "task_state": run.task_state,
@@ -1462,8 +1503,7 @@ class AgentRuntimeService:
                 "approval_card": self._approval_card(approval, run)
                 if approval is not None
                 else None,
-                "recommendation": result.get("recommendation")
-                or final_state.get("recommendation"),
+                "recommendation": recommendation,
                 "draft": result.get("draft") or final_state.get("draft"),
                 "usage": result.get("usage") or final_state.get("usage") or {},
                 "window_usage": result.get("window_usage")
@@ -1475,6 +1515,7 @@ class AgentRuntimeService:
                 "policy_decision": result.get("policy_decision")
                 or final_state.get("policy_decision"),
                 "resume_count": result.get("resume_count", final_state.get("resume_count", 0)),
+                "policy_citations": policy_citations,
             }
             if run.task_state == TaskState.PAUSED_BUDGET.value:
                 response["budget_pause_reason"] = result.get("budget_pause_reason")

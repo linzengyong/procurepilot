@@ -4,7 +4,7 @@
 
 ProcurePilot 是一个面向企业采购场景的有界浏览器 Agent 平台：它能在受控商城之间比价、按采购政策推荐商品、在人工确认与审批后提交订单，并在超时、重复提交、页面注入等异常下保证可恢复、可对账、可评估。
 
-> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b / M3a / M3b 已完成，M3 完成**：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、Prompt Injection 检测、浏览器边界加固、审计关联键、fixture 新 chaos + reconfirm 端点；M3b eval 扩展为 **16 条场景**（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条未篡改），新增 `reconfirm`/`browser_boundary` 真实 Chromium probes、`approval_card_field_is`/`browser_boundary_passed`/`no_pii_or_secret_leak`、`sensitive_scan`；真实 MySQL/Redis/fixture/Chromium CI 16/16、Real acceptance 2/2、gate passed。**M4a 政策 RAG 基础已在分支 `feat/m4a-policy-rag` 实现（待 review/合并）**：EmbeddingProvider（SiliconFlow BGE-M3 主 / DashScope 备 / 离线 hash fake）、Chroma 向量库与 `procurement_policy`/`product_catalog` 静态语料、确定性切分/入库/检索/引用、重建脚本与真实探针、MySQL `documents/chunks` 迁移 `0003_rag_metadata`、`docs/design/rag.md`；**M4 尚未完成**（M4b 轻量模型调用层 + 政策 QA API/评测 + 5 条 RAG 场景仍待做）。
+> 状态：**M0 / M1a / M1b1 / M1b2 / M2a / M2b / M3a / M3b 已完成并合并，M4a 政策 RAG 基础已合并（main `6db6e14` 前）**：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、Prompt Injection 检测、浏览器边界加固、审计关联键、fixture 新 chaos + reconfirm 端点；**16 条 eval 场景**（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条未篡改），真实 MySQL/Redis/fixture/Chromium CI 16/16、Real acceptance 2/2。**M4b1 已在分支 `feat/m4b1-model-gateway-rag-api` 实现（待 review/合并）**：轻量 Model Call Layer（`backend/gateway/`，fast/strong 锁定 `deepseek-flash` disabled/enabled、只读有限重试、超时/失败注入、per-run CallBudget、结构化错误）、安全 usage ledger（MySQL `llm_usage_ledger` + 迁移 `0004_usage_ledger`、SQLAlchemy/InMemory）、政策 QA API `POST /api/rag/policy/query`（lazy 入库、`RAG_MIN_SCORE` 阈值确定性拒答、grounded 回答、引用校验/fail-closed 拒答、502/503 映射）、runtime 政策引用/降级/gateway/ledger 接线（保留既有 16 条 eval 语义）；**M4 尚未完成**（M4b2：10 QA + 3 无依据 RAG 基线评测 + 5 条 RAG 场景/21 条 CI + Real RAG 验收仍待做）。
 
 ---
 
@@ -78,6 +78,7 @@ ProcurePilot 把这些问题收窄到**企业采购**这一条有明确成功判
 - [M3b Handoff](docs/handoff/M3b.md) —— M3b 16 场景/探针/敏感扫描交付、真实验证与给 M4 的接口
 - [RAG 基础设计](docs/design/rag.md) —— M4a 边界、EmbeddingProvider、Chroma metadata、语料/superseded、切分/引用、换模型重建步骤与限制
 - [M4a Handoff](docs/handoff/M4a.md) —— M4a 政策 RAG 基础交付、真实验证与给 M4b 的接口
+- [M4b1 Handoff](docs/handoff/M4b1.md) —— M4b1 轻量模型调用层/usage ledger/政策 QA API/runtime 政策引用交付、真实验证与给 M4b2 的接口
 - [AI-Native 开发方式](docs/ai-native.md) —— opencode 开发 + 人工审核的工作流
 - [n8n 门禁搭建说明](infra/n8n/README.md) —— Post-MVP 参考，导入、安全、license
 - [任务拆分 M0–M8](docs/tasks/M0-M8.md) —— 10 周交付与 Gate

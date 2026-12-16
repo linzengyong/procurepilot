@@ -93,6 +93,8 @@ def _cleanup_backend(backend_url: str, had_tables: bool) -> None:
                 connection.execute(text("DELETE FROM approvals"))
                 connection.execute(text("DELETE FROM steps"))
                 connection.execute(text("DELETE FROM runs"))
+                if "llm_usage_ledger" in tables:
+                    connection.execute(text("DELETE FROM llm_usage_ledger"))
                 for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
                     if table in tables:
                         connection.execute(text(f"DELETE FROM {table}"))
