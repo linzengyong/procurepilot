@@ -1,0 +1,77 @@
+:root {
+  /* Surfaces */
+  --pp-bg: #f6f6f3;
+  --pp-surface: #ffffff;
+  --pp-surface-subtle: #f9f9f7;
+  --pp-surface-muted: #f1f1ed;
+  --pp-border: #e5e5e0;
+  --pp-border-strong: #d4d4ce;
+
+  /* Text */
+  --pp-text: #1b1f1d;
+  --pp-text-secondary: #5c6570;
+  --pp-text-muted: #8a9199;
+
+  /* Brand: deep teal */
+  --pp-primary: #0f766e;
+  --pp-primary-hover: #0d5f59;
+  --pp-primary-soft: #e7f3f1;
+  --pp-primary-ring: rgba(15, 118, 110, 0.22);
+
+  /* Approval: amber */
+  --pp-amber-text: #92400e;
+  --pp-amber: #d97706;
+  --pp-amber-bright: #f59e0b;
+  --pp-amber-bg: #fffbeb;
+  --pp-amber-border: #fcd34d;
+
+  /* Success */
+  --pp-success: #15803d;
+  --pp-success-soft: #ecfdf3;
+  --pp-success-border: #bbf7d0;
+
+  /* Danger / rejected */
+  --pp-danger: #b42318;
+  --pp-danger-soft: #fef3f2;
+  --pp-danger-border: #fecdca;
+
+  /* Neutral info (deliberately low-saturation) */
+  --pp-info: #5c6570;
+  --pp-info-soft: #f1f1ed;
+  --pp-info-border: #d4d4ce;
+
+  /* Radius */
+  --pp-radius-sm: 8px;
+  --pp-radius-md: 10px;
+  --pp-radius-lg: 12px;
+
+  /* Shadows */
+  --pp-shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --pp-shadow-md: 0 8px 24px rgba(16, 24, 40, 0.06);
+
+  /* Spacing (4px scale) */
+  --pp-space-1: 4px;
+  --pp-space-2: 8px;
+  --pp-space-3: 12px;
+  --pp-space-4: 16px;
+  --pp-space-5: 20px;
+  --pp-space-6: 24px;
+  --pp-space-8: 32px;
+  --pp-space-10: 40px;
+
+  /* Typography */
+  --pp-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --pp-font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono',
+    monospace;
+
+  /* Motion */
+  --pp-motion-fast: 150ms ease;
+  --pp-motion: 180ms ease;
+
+  /* Layout */
+  --pp-topbar-height: 56px;
+  --pp-sidebar-width: 232px;
+  --pp-sidebar-rail-width: 64px;
+  --pp-right-width: 380px;
+}
