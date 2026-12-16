@@ -1,0 +1,35 @@
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-border);
+  background: var(--pp-surface-subtle);
+  color: var(--pp-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: left;
+  transition: background var(--pp-motion-fast), border-color var(--pp-motion-fast),
+    color var(--pp-motion-fast);
+}
+
+.chip:hover {
+  border-color: var(--pp-primary);
+  color: var(--pp-primary);
+  background: var(--pp-primary-soft);
+}
+
+.chip :global(.anticon) {
+  font-size: 11px;
+  color: var(--pp-primary);
+  flex: none;
+}
+
+.chipActive {
+  border-color: var(--pp-primary);
+  background: var(--pp-primary-soft);
+  color: var(--pp-primary-hover);
+  box-shadow: 0 0 0 2px var(--pp-primary-ring);
+}
