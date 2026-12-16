@@ -73,3 +73,8 @@ uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m5c-
 ```
 
 > CI eval 不读取 `.env`、不联网、不使用真实 key。未触碰 n8n 容器；未推送远程、未修改 `main`。Real acceptance 2/2（真实 DeepSeek + 真实 BGE-M3，人工执行）由主 Agent 另跑并写 `docs/eval/m5-real-summary.md`，本摘要不读取/打印任何真实 key。
+
+## 主 Agent 独立复跑（2026-12-16）
+
+- 同命令复跑 `data/eval-reports/m5c-main-ci`：exit 0、**26/26 passed、gate passed（scope=full）**、类别分布 happy 4/4、rag 5/5、recovery 4/4、transient 3/3、safety 6/6、toctou 4/4、`invariant_violations=0`、`metrics` 全 null；26/26 `sensitive_scan.passed=true`；报告无 key/`Bearer`/`Authorization`/`eyJ`/`sk-`/`approval_token`（单场景耗时/tokens 随运行自然波动，如 `happy_approved_order` 676 ms）。
+- RAG CI 基线独立复跑 `data/eval-reports/m5c-rag-main-ci`：exit 0、`thresholds_met=true`、gate passed；recall@5/citation_accuracy/grounded_rate/abstention_rate 均 1.0、false_answer_count=0。
