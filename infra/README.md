@@ -11,14 +11,15 @@ docker compose -f infra/docker-compose.yml down
 
 - 干净环境（无 `.env`、无真实 key）即可启动：compose 为本地开发内置占位（`APPROVAL_SIGNING_SECRET=dev-only-approval-secret-change-me`、`FIXTURE_ADMIN_TOKEN=dev-only-change-me`），backend 与 fixture 共享同一审批签名占位；**仅为本地占位，非生产默认值，生产/共享环境必须覆盖**；backend 代码在 `APPROVAL_SIGNING_SECRET` 为空时仍 fail-closed。`FIXTURE_DEV_MODE=false`。
 - 可选真实 DeepSeek/Embedding key：通过 shell 环境变量或未入库的 env 文件注入（Compose 默认读取 `infra/.env`；若使用仓库根 `.env` 请显式 `--env-file .env`，例如 `docker compose --env-file .env -f infra/docker-compose.yml up -d --build`），**绝不提交真实 key**。
-- 离线默认：compose 中 `EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-fake}`、`DEEPSEEK_API_KEY` 及 provider key 缺省为空、`AUTOMATION_EVENT_SINK=null`。因此容器健康检查、静态页面、审计/摘要与前端代理可离线工作；真实模型运行需提供 `DEEPSEEK_API_KEY`，真实向量检索需设置 `EMBEDDING_PROVIDER`（`siliconflow`/`dashscope`）与对应 key。换 embedding 模型后需重建 Chroma collection（`scripts/rebuild_rag_collections.py`）。
-- `.env.example` 仅含占位符与 compose 说明（`FRONTEND_PORT`、`CHROMA_PORT` 等），可复制为未入库的 `.env` 后按需修改。
+- 离线默认：compose 中 `EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-fake}`、`DEEPSEEK_API_KEY` 及 provider key 缺省为空、`AUTOMATION_EVENT_SINK=null`。因此容器健康检查、静态页面、审计/摘要与前端代理可离线工作；真实模型运行需提供 `DEEPSEEK_API_KEY`，真实向量检索需设置 `EMBEDDING_PROVIDER`（`siliconflow`/`dashscope`）与对应 key。换 embedding 模型后需重建 Chroma collection（`scripts/rebuild_rag_collections.py`）。若使用 `--env-file .env` 且沿用 `.env.example` 的 `EMBEDDING_PROVIDER=siliconflow`，需同时提供对应 key，或显式设为 `fake` 以离线演示。
+- `.env.example` 仅含占位符与 compose 说明（`FRONTEND_PORT`、`CHROMA_PORT`、可选的 `PLAYWRIGHT_DOWNLOAD_HOST` 等），可复制为未入库的 `.env` 后按需修改。
+- backend 镜像首次构建会安装 Playwright Chromium；网络受限时可用可选构建参数镜像加速（默认仍用 Playwright 官方源，不新增依赖）：`PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright docker compose -f infra/docker-compose.yml up -d --build`。
 
 ## 服务与端口（均 `127.0.0.1`）
 
 | 服务 | 镜像/构建 | 宿主端口 | 说明 |
 |---|---|---|---|
-| `mysql` | `mysql:8.4` | `${MYSQL_PORT:-3306}` | 命名卷 `mysql_data`；healthcheck；首次初始化执行 `infra/mysql/init/01-test-databases.sql` 额外创建 `procurepilot_test` / `procurepilot_fixture_eval`（仅 fresh volume 生效，已有卷需手动建库） |
+| `mysql` | `mysql:8.4` | `${MYSQL_PORT:-3306}` | 命名卷 `mysql_data`；healthcheck；首次初始化执行 `infra/mysql/init/01-test-databases.sql` 额外创建 `procurepilot_test` / `procurepilot_fixture_eval` 并授权默认用户 `procurepilot`（仅 fresh volume 生效，已有卷或自定义 `MYSQL_USER` 时需手动建库/授权） |
 | `redis` | `redis:7-alpine` | `6379` | 限流 + 健康检查；非幂等真相源 |
 | `chroma` | `chromadb/chroma:1.5.9` | `${CHROMA_PORT:-8001}` → 容器 `8000` | 默认启动（无 profile）；命名卷 `chroma_data` 挂载 `/data`（镜像 persist_path）；健康检查 `GET /api/v2/heartbeat` |
 | `fixture` | `fixture/Dockerfile` | `8100` | 独立商城 fixture（`FIXTURE_DEV_MODE=false`）；纯 HTTP 服务、不启动浏览器，**镜像不安装 Chromium** |
