@@ -41,6 +41,19 @@
 - RAG：`POLICY_COLLECTION`/`PRODUCT_COLLECTION`、`load_policy_corpus`/`load_product_corpus`、`ChromaVectorStore(mode, persist_dir, host, port)`、`RagRetriever(vector_store, embedding_provider, corpus_version=None).retrieve(collection, query, top_k=1..20, include_superseded=False) -> list[RetrievalHit]`（`.citation`/`.to_citation()` 安全引用，`.text` 供 prompt 且默认不序列化）、`ingest_collections(embedding_provider=..., vector_store=..., metadata_store=..., rebuild=...)`、`RagMetadataStore(engine)`、结构化错误 `RagError`/`CollectionModelMismatchError`/`CollectionNotFoundError`/`CollectionMetadataError`/`InvalidRetrievalQueryError`/`EmbeddingError`（带 `error_type/message/retryable/status_code/attempts/to_dict()`）。
 - 脚本/运维：`scripts/rebuild_rag_collections.py --force`、`scripts/real_embedding_probe.py`；迁移已到 `0003_rag_metadata`。
 
+## 主 Agent 复核（2026-12-16）
+
+- Review：检查 `backend/model/embedding.py`（key 不泄露/安全错误/缓存/批量/重试/维度校验）、`backend/rag/*`（chunking、corpus 校验与 PolicyEngine 数值一致、active-only 过滤、Chroma metadata 与 mismatch/rebuild、ingestion 顺序与失败补偿、metadata store 不触碰审计、`RetrievalHit.text` 默认不序列化）、`scripts/rebuild_rag_collections.py` 与 `real_embedding_probe.py`（Settings/env 加载、scrub、自检、无 key/向量输出）、迁移 `0003_rag_metadata`、测试隔离/架构守卫（`chromadb` 仅 `backend/rag/` 懒 import）；未发现阻塞问题。
+- 主 Agent 独立验证（HEAD `41ce3da`）：
+  - `ruff check backend/ fixture/ eval/ tests/ scripts/`：通过；`mypy backend/ fixture/ eval/ tests/`：通过（121 files）
+  - `pytest -m "not mysql" -q`：**331 passed, 26 deselected**（真实 Chroma PersistentClient + Chromium 测试）
+  - 真实 MySQL 8.4 + Redis 7：`pytest -m mysql -q` → **26 passed, 331 deselected**
+  - CI eval：`--mode ci --repeat 1 --report-dir data/eval-reports/m4a-main-ci` → **16/16 passed、gate passed、exit 0**；类别 happy 2/recovery 3/transient 1/safety 6/toctou 4；16/16 `sensitive_scan.passed=true`
+  - 真实 embedding 探针：`python scripts/real_embedding_probe.py` 成功——`provider=siliconflow`、`model=BAAI/bge-m3`、`dimension=1024`、`vector_count=3`、`latency_ms≈295`、`related_cosine=0.9518`、`unrelated_cosine=0.5439`、`self_check_passed=true`，输出无 key/向量
+  - secret scan exit 0；`docker compose config --quiet` exit 0（显式占位 secret）
+- 未运行：Chroma HTTP/compose 容器（profile `m4` 未启动）；GitHub Actions 远程流水线；M4b 功能（下一步）。
+- 结论：M4a 可合并；下一步 M4b（轻量 Model Call Layer + 政策 QA API/grounded 评测 + 5 条 RAG 场景/21 条 CI）。
+
 ## 重点 review 文件
 
 - 安全/密钥：`backend/model/embedding.py`、`scripts/real_embedding_probe.py`、`scripts/rebuild_rag_collections.py`
