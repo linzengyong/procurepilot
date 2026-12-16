@@ -2649,6 +2649,9 @@ def _full_budget_metadata(
     total_tokens: int = 160,
     max_seconds: float = 120.0,
     elapsed_seconds: float = 1.5,
+    window_total_tokens: int | None = None,
+    window_elapsed_seconds: float | None = None,
+    include_window_usage: bool = True,
 ) -> dict[str, Any]:
     usage = {
         "prompt_tokens": 100,
@@ -2660,7 +2663,12 @@ def _full_budget_metadata(
         "steps": 6,
         "estimated_cost_cny": None,
     }
-    return {
+    window_usage = dict(usage)
+    if window_total_tokens is not None:
+        window_usage["total_tokens"] = window_total_tokens
+    if window_elapsed_seconds is not None:
+        window_usage["elapsed_seconds"] = window_elapsed_seconds
+    budget: dict[str, Any] = {
         "limits": {
             "max_steps": 30,
             "max_tokens": max_tokens,
@@ -2669,9 +2677,11 @@ def _full_budget_metadata(
             "max_cost_cny": 0.0,
         },
         "usage": dict(usage),
-        "window_usage": dict(usage),
         "resume_count": 0,
     }
+    if include_window_usage:
+        budget["window_usage"] = window_usage
+    return budget
 
 
 def _full_real_rag_metrics(**overrides: Any) -> dict[str, Any]:
@@ -2756,7 +2766,22 @@ def _full_real_runs(
                 },
             }
             if include_budget:
-                runtime["budget"] = _full_budget_metadata()
+                if scenario.id in {
+                    "runtime_budget_resume_reobserve",
+                    "recovery_budget_resume_role_guard_approved",
+                }:
+                    # Resume starts a new budget window: cumulative usage exceeds the
+                    # limit list while the selected window_usage stays within limits.
+                    runtime["budget"] = _full_budget_metadata(
+                        max_tokens=5000,
+                        total_tokens=7780,
+                        max_seconds=120.0,
+                        elapsed_seconds=300.0,
+                        window_total_tokens=3890,
+                        window_elapsed_seconds=90.0,
+                    )
+                else:
+                    runtime["budget"] = _full_budget_metadata()
             run["runtime"] = runtime
             run["evidence"]["runtime"] = json.loads(json.dumps(runtime))
             runs.append(run)
@@ -2799,6 +2824,23 @@ def test_full_real_gate_synthetic_30x3_baseline_passes_and_attaches_checks() -> 
     assert report["metrics"]["budget_observed_runs"] == 90
     assert report["metrics"]["max_tokens_per_run_exceeded"] == 0
     assert report["metrics"]["max_seconds_per_run_exceeded"] == 0
+    resume_runs = [
+        run
+        for run in report["runs"]
+        if run["scenario_id"] == "runtime_budget_resume_reobserve"
+    ]
+    assert len(resume_runs) == 3
+    for run in resume_runs:
+        budget = run["runtime"]["budget"]
+        assert budget["usage"]["total_tokens"] > budget["limits"]["max_tokens"]
+        assert budget["window_usage"]["total_tokens"] <= budget["limits"]["max_tokens"]
+        assert (
+            budget["usage"]["elapsed_seconds"] > budget["limits"]["max_seconds"]
+        )
+        assert (
+            budget["window_usage"]["elapsed_seconds"]
+            <= budget["limits"]["max_seconds"]
+        )
 
     passed, violations, checks = evaluate_full_real_gate(report, gate)
     assert passed is True and violations == []
@@ -3332,6 +3374,98 @@ def test_metrics_budget_observed_and_exceeded_counts() -> None:
     assert no_budget_report["metrics"]["max_tokens_per_run_exceeded"] == 0
     assert no_budget_report["metrics"]["max_seconds_per_run_exceeded"] == 0
     assert "budget_observed_runs" not in no_budget_report["not_collected"]
+
+
+def test_metrics_budget_prefers_window_usage_and_falls_back_to_usage() -> None:
+    def _budget_run(scenario_id: str, budget: dict[str, Any]) -> dict[str, Any]:
+        run = _metric_run(scenario_id, "recovery", 1, "passed")
+        run["runtime"] = {
+            "steps": [
+                {"node": "observe", "action": "observe_fixture", "status": "ok"}
+            ],
+            "usage": budget["usage"],
+            "window_usage": budget.get("window_usage"),
+            "budget": budget,
+        }
+        return run
+
+    runs = [
+        # Real resume shape: cumulative usage exceeds limits, current window is within.
+        _budget_run(
+            "resume_cumulative_high_window_safe",
+            _full_budget_metadata(
+                max_tokens=5000,
+                total_tokens=7780,
+                max_seconds=120.0,
+                elapsed_seconds=300.0,
+                window_total_tokens=3890,
+                window_elapsed_seconds=90.0,
+            ),
+        ),
+        # Window exceeds tokens even though cumulative usage is within limits.
+        _budget_run(
+            "window_tokens_exceeded",
+            _full_budget_metadata(
+                max_tokens=5000,
+                total_tokens=100,
+                max_seconds=120.0,
+                elapsed_seconds=10.0,
+                window_total_tokens=6000,
+                window_elapsed_seconds=10.0,
+            ),
+        ),
+        # Window exceeds seconds even though cumulative usage is within limits.
+        _budget_run(
+            "window_seconds_exceeded",
+            _full_budget_metadata(
+                max_tokens=5000,
+                total_tokens=100,
+                max_seconds=120.0,
+                elapsed_seconds=10.0,
+                window_total_tokens=3890,
+                window_elapsed_seconds=130.0,
+            ),
+        ),
+        # Legacy report without window_usage falls back to usage.
+        _budget_run(
+            "legacy_usage_fallback_exceeded",
+            _full_budget_metadata(
+                max_tokens=5000,
+                total_tokens=6000,
+                max_seconds=120.0,
+                elapsed_seconds=130.0,
+                include_window_usage=False,
+            ),
+        ),
+    ]
+    empty_window_run = _budget_run(
+        "empty_window_fallback",
+        _full_budget_metadata(
+            max_tokens=5000,
+            total_tokens=6000,
+            max_seconds=120.0,
+            elapsed_seconds=10.0,
+            window_total_tokens=100,
+        ),
+    )
+    empty_window_run["runtime"]["budget"]["window_usage"] = {}
+    runs.append(empty_window_run)
+    report = build_report(
+        mode="real",
+        runs=runs,
+        repeat=1,
+        scenario_count=len(runs),
+        environment=_environment(),
+    )
+    metrics = report["metrics"]
+    assert metrics["budget_observed_runs"] == 5
+    assert metrics["max_tokens_per_run_exceeded"] == 3
+    assert metrics["max_seconds_per_run_exceeded"] == 2
+    markdown = render_markdown(report)
+    assert (
+        "per budget window (window_usage; resume starts a new window; "
+        "cumulative usage is reported separately in tokens)"
+    ) in markdown
 
 
 def test_real_provider_slot_injection_dispatch_snapshot_and_clear() -> None:

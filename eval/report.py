@@ -175,17 +175,23 @@ METRIC_DEFINITIONS: dict[str, str] = {
     ),
     "budget_pauses": "count of backend audit run_paused_budget events across runs",
     "budget_observed_runs": (
-        "runs with runtime budget metadata whose limits/usage contain valid "
-        "max_tokens>0/total_tokens and max_seconds>0/elapsed_seconds "
-        "(0 when none observed; never null)"
+        "runs with runtime budget metadata where limits and selected per budget window "
+        "(window_usage; resume starts a new window; cumulative usage is reported "
+        "separately in tokens) contain valid max_tokens>0/total_tokens and "
+        "max_seconds>0/elapsed_seconds; falls back to usage when window_usage is "
+        "unavailable (0 when none observed; never null)"
     ),
     "max_tokens_per_run_exceeded": (
-        "observed runtime budget runs with usage.total_tokens > limits.max_tokens "
-        "(0 when none observed; never null)"
+        "observed runtime budget runs with selected window_usage.total_tokens > "
+        "limits.max_tokens per budget window (window_usage; resume starts a new "
+        "window; cumulative usage is reported separately in tokens); falls back to "
+        "usage when window_usage is unavailable (0 when none observed; never null)"
     ),
     "max_seconds_per_run_exceeded": (
-        "observed runtime budget runs with usage.elapsed_seconds > limits.max_seconds "
-        "(0 when none observed; never null)"
+        "observed runtime budget runs with selected window_usage.elapsed_seconds > "
+        "limits.max_seconds per budget window (window_usage; resume starts a new "
+        "window; cumulative usage is reported separately in tokens); falls back to "
+        "usage when window_usage is unavailable (0 when none observed; never null)"
     ),
     "rag_recall_at_5": "linked RAG report metrics.recall_at_5; null if no --rag-report",
     "rag_citation_accuracy": (
@@ -409,8 +415,18 @@ def _compute_metrics(
         if budget is None:
             continue
         limits = budget.get("limits")
-        usage = budget.get("usage")
-        if not isinstance(limits, dict) or not isinstance(usage, dict):
+        if not isinstance(limits, dict):
+            continue
+        # Budget limits are enforced per budget window; resume resets window_usage
+        # while usage accumulates across windows. Prefer the current window and
+        # only fall back to usage for legacy reports without window metadata.
+        window_usage = budget.get("window_usage")
+        usage = (
+            window_usage
+            if isinstance(window_usage, dict) and window_usage
+            else budget.get("usage")
+        )
+        if not isinstance(usage, dict):
             continue
         max_tokens = limits.get("max_tokens")
         total_tokens = usage.get("total_tokens")
