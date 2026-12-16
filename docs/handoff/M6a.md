@@ -1,12 +1,17 @@
-# M6a Handoff — 30 场景 + 指标聚合 + 快照/前端同步（步骤 1）+ 全量 Docker/CI（步骤 2 待办）
+# M6a Handoff — 30 场景 + 指标聚合 + 快照/前端同步（步骤 1）+ 全量 Docker/CI（步骤 2）
 
 - 分支：`feat/m6a-eval-scale-docker`（未推送、未改 `main`、未读/打印 `.env`、未使用真实 key、未触碰 n8n 容器）
 - 步骤 1 commits：
   - `7066461`（+4 场景→30、metrics schema 1.1 聚合与 `--rag-report` 链接、运行/报告测试、`eval_summary` 1.0/1.1 兼容）
   - `b80fbbc`（真实 CI 快照 30 行、前端 fixtures/Vitest、布局/E2E 脚本 m6a 同步）
-  - docs commit（本文件 + `docs/eval/m6-ci-summary.md` + README 同步）
-- 状态：步骤 1 完成并验证；步骤 2（compose/Chroma HTTP/backend Chromium/frontend 容器/CI workflow/真实容器冒烟）未开始，由下一 subagent 追加。
-- 硬约束：既有 26 条场景 YAML 零改动；`eval/gate.yaml`、`eval/schema.py` 零改动；未新增 Python/npm 依赖；未改 Dockerfile/compose/CI workflow/project-state；未运行 Real 模式。
+  - `58c84da`（步骤 1 docs：本文件 + `docs/eval/m6-ci-summary.md` + README 同步）
+- 步骤 2 commits（2026-12-16）：
+  - `081b3a8`（全量 compose：默认 Chroma HTTP + `/data` 卷/健康检查、frontend node→nginx 容器与 `/api/`+`/healthz` 反代、backend 镜像 Chromium、dev 占位、`.env.example`/`infra/README`、静态测试）
+  - `77dcabb`（`scripts/check_browser_concurrency.py` 独立 10 并发 BrowserSession 压力/泄漏检查，不进 30 条）
+  - `8f417b3`（CI：eval-ci RAG report 链接 + 30/30/gate/RAG metrics 校验 + 上传主/RAG 报告；docker-build 构建 frontend + compose config；`docs/eval/m6-ci-summary.md` CI 补充）
+  - docs commit（本文件 §7 步骤 2 记录）
+- 状态：步骤 1 与步骤 2 均完成并验证；步骤 2 真实 compose 构建/起服冒烟、容器内 Chromium/Chroma 连通性、CI workflow 更新、本地门禁全绿（详见 §7）。Actions 远程实跑仍阻塞（无 remote、gh token 无效，未尝试登录/建仓库）。
+- 硬约束：既有 26 条场景 YAML 零改动；`eval/gate.yaml`、`eval/schema.py` 零改动；未新增 Python/npm 依赖；未改 eval 场景/报告逻辑/前端源码/快照/既有测试；未读/打印 `.env`、未使用真实 key、未运行 Real 模式；未触碰 n8n 容器。
 
 ## 1. 新增 4 场景（总数 30；分布 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）
 
@@ -57,7 +62,7 @@
 - 新场景 `transient_model_rate_limit_recover_approved` 首个错误类型按任务卡为 `model_rate_limit`（真实 provider 映射为 `model_rate_limited`，此处为 scripted error_type，仅验证 recover 流程且不在 fatal 集合）。
 - 新恢复场景附 `idempotency` tag，`test_scenario_loader.py` 的 tag=idempotency 期望相应包含两条场景（不 weaken 断言）。
 - `happy_runtime_shipping_invoice_approved` 使用独立合成 PII 值；测试组合串检查确保这些值不进入报告/Markdown；未修改既有 PII 场景。
-- 容器内 Chromium/全量 compose/CI workflow 仍是步骤 2 范围；当前 `infra/`、Dockerfile、`.github/workflows/ci.yml`、`.env.example`、`docs/project-state.md` 未改。
+- 步骤 1 当时未改 `infra/`、Dockerfile、`.github/workflows/ci.yml`、`.env.example`、`docs/project-state.md`；前三类与 `.env.example` 已在步骤 2 完成（见 §7），`docs/project-state.md` 仍留给主 Agent 合并后更新。
 
 ## 6. 重点 review 文件
 
@@ -67,21 +72,42 @@
 - `backend/app/eval_summary_snapshot.json`、`frontend/src/test/fixtures.ts`、`frontend/src/__tests__/eval.test.tsx`、`scripts/check_frontend_{layout,e2e}.py`
 - `docs/eval/m6-ci-summary.md`、本文件、`eval/README.md`、`backend/README.md`、`frontend/README.md`
 
-## 7. 步骤 2 占位（下一 subagent 追加，勿删本节标题）
+## 7. 步骤 2：全量 Docker Compose / Chromium / 前端容器 / CI workflow（已完成）
 
 ### 7.1 Docker Compose / Chroma HTTP / backend Chromium / frontend 容器
 
-- 待实现：`infra/docker-compose.yml`（移除 Chroma m4 profile、健康检查/volume、backend `CHROMA_MODE=http`/`CHROMA_HOST/PORT`、可选 DeepSeek/Embedding 透传/默认 fake、eval reports 挂载、前端 nginx 服务、loopback 端口、dev 占位 secret、可选 MySQL init 测试库）、`backend/Dockerfile`（Playwright Chromium/共享 `PLAYWRIGHT_BROWSERS_PATH`/非 root 可读）、`frontend/Dockerfile` + `frontend/nginx.conf`（构建→nginx、同源反代 `/api/` SSE 不缓冲/120s、`/healthz`）、`.env.example`、`infra/README.md`、相关测试。
-- 待验证：`docker compose -f infra/docker-compose.yml config --quiet`；实际构建/起服冒烟（/healthz、前端 `/` 与代理 /healthz、Chroma heartbeat、fixture health、审计 verify、静态页面、容器内 Chromium/browser observe 若可）；结束 `down` 保留命名卷、不触碰 n8n；记录镜像拉取/网络限制。
+- `infra/docker-compose.yml`：默认 6 服务 `mysql`（8.4）/`redis`（7-alpine）/`chroma`（`chromadb/chroma:1.5.9`，无 profile）/`fixture`/`backend`/`frontend`；所有发布端口仅 `127.0.0.1`：MySQL `${MYSQL_PORT:-3306}`、Redis `6379`、Chroma `${CHROMA_PORT:-8001}->8000`、fixture `8100`、backend `8000`、frontend `${FRONTEND_PORT:-5173}->80`；命名卷 `mysql_data` + `chroma_data`（挂载 `/data` 对齐镜像 persist_path），无写仓库 bind mount。
+- Chroma healthcheck：`bash -c` 对 `/api/v2/heartbeat` 发 HTTP/1.0 请求并 `grep 'nanosecond heartbeat'`（interval 10s/timeout 5s/retries 12/start_period 15s），`ANONYMIZED_TELEMETRY=FALSE`。
+- backend `depends_on` mysql/redis/fixture/chroma 全部 `service_healthy`；`CHROMA_MODE=http`、`CHROMA_HOST=chroma`、`CHROMA_PORT=8000`；保留 DB/Redis/Fixture/Approval/budget/rate-limit 环境与 `alembic upgrade head && uvicorn` 命令；`EVAL_REPORTS_DIR=/app/data/eval-reports`；`AUTOMATION_EVENT_SINK=${AUTOMATION_EVENT_SINK:-null}`；透传可选 DeepSeek/Embedding 配置：默认 `EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-fake}`、`DEEPSEEK_API_KEY`/`SILICONFLOW_API_KEY`/`DASHSCOPE_API_KEY` 默认空、`DEEPSEEK_MODEL=deepseek-flash`、`RAG_MIN_SCORE=0.25`、相关 base_url/timeout/retries/pricing/cache 默认值。
+- 本地 dev 占位：仅当未设置时 backend/fixture 共用 `dev-only-approval-secret-change-me`（`APPROVAL_SIGNING_SECRET`/`FIXTURE_APPROVAL_SECRET`），`FIXTURE_ADMIN_TOKEN=dev-only-change-me`；**仅本地占位、端口仅 loopback，生产必须覆盖；backend 对空 secret 仍 fail-closed**；fixture `FIXTURE_DEV_MODE=false`。`infra/mysql/init/01-test-databases.sql` 仅在 fresh MySQL 卷创建 `procurepilot_test`/`procurepilot_fixture_eval`。
+- `backend/Dockerfile`：保持 `python:3.12-slim` + `uv sync --frozen --no-dev`；`ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`；先装 `libatomic1`（Playwright 自带 driver node 在 slim 中缺 `libatomic.so.1`），再 `/opt/venv/bin/playwright install --with-deps chromium`，清 apt lists，`chmod -R a+rX /ms-playwright`，保持非 root `appuser`（uid 10001）与 alembic 启动。可选 `ARG PLAYWRIGHT_DOWNLOAD_HOST`（未传时用 Playwright 默认源；仅受限网络镜像加速，不引入新依赖）。fixture 是纯 HTTP 服务器不启动浏览器，镜像不装 Chromium（Dockerfile 注释 + `infra/README.md` 说明）。
+- `frontend/Dockerfile` 多阶段 `node:24-alpine`（`npm ci` + `npm run build`）→ `nginx:1.27-alpine`（`/etc/nginx/conf.d/default.conf`、`/usr/share/nginx/html`、`EXPOSE 80`）；`frontend/.dockerignore` 排除 `node_modules/dist/.vite/coverage/.env*`。基础设施镜像许可：Node MIT / Alpine MIT / Nginx BSD-2-Clause；未新增 npm/Python 依赖。
+- `frontend/nginx.conf`：SPA `try_files $uri $uri/ /index.html`；`location /api/` `proxy_pass http://backend:8000;`（无 URI，保留 `/api/...`）、HTTP/1.1、Host/X-Real-IP/X-Forwarded-For/X-Forwarded-Proto、`Connection ""`、`proxy_buffering off`、`proxy_request_buffering off`、`proxy_cache off`、read/send timeout 180s（覆盖 120s SSE）；`location = /healthz` → `http://backend:8000/healthz`（容器 healthcheck 经 wget 检查）。同源无需 CORS。
+- `.env.example` 仅补充 compose 注释/占位（`FRONTEND_PORT=5173`、`CHROMA_PORT=8001`、离线 fake 默认 vs 真实 key、dev 占位说明），无真实值；`infra/README.md` 重写一键启动/端口/卷/离线 vs 真实 key/测试库/停止说明；`tests/backend/test_m6a_compose.py` 6 条纯静态检查（compose 服务/无 profile/loopback/Chroma `/data` 与 healthcheck/HTTP 接线/离线默认、nginx 代理与 SSE、两 Dockerfile、CI 关键步骤）。
 
 ### 7.2 GitHub Actions CI workflow
 
-- 待实现：`.github/workflows/ci.yml`（`eval-ci` 先 `run_rag_eval --mode ci --report-dir data/eval-reports/rag-ci` 再 `run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci --rag-report data/eval-reports/rag-ci/report.json` 并校验 30/30/gate passed + 上传主/RAG 报告；`docker-build` 加 frontend 构建 + compose config；保持 lint/type/unit/backend/mysql-integration/frontend/secret-scan；不引入真实 key/外网/Real）。
-- 当前无 remote/gh token 无效：不尝试登录/建仓库；主 Agent 合并后尝试/记录 Actions 实跑阻塞与本地等价验证。
+- `eval-ci`：先 `uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/rag-ci`，再 `uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/ci --rag-report data/eval-reports/rag-ci/report.json`；内联 Python 断言主报告 `mode=ci`、`summary.total_runs==30`、`passed_runs==30`、`invariant_violations==0`、`gate.passed is True`、RAG 报告 gate passed、9 个链接 RAG metrics 非 null 且 `rag_source_mode=ci`；artifact `eval-report` 上传主报告与 RAG 报告目录（含 report.json/md）。不运行 Real/RAG Real、无真实 key。
+- `docker-build`：构建 fixture/backend/frontend 镜像（frontend 上下文 `frontend`）并 `docker compose -f infra/docker-compose.yml config --quiet`（干净环境占位可过）；不启全栈。
+- `lint-type-unit` 的 Ruff 覆盖 `scripts/`；Mypy 保持 `backend/ fixture/ eval/ tests/`（`mypy scripts/` 对既有 `check_frontend_layout.py`/`check_frontend_e2e.py` 有 6 条历史错误，不在本次范围；新脚本单独 `mypy scripts/check_browser_concurrency.py` 通过）。jobs lint-type-unit/backend/mysql-integration/frontend/secret-scan 均保留。本地用 PyYAML 校验 workflow + 用步骤 1 的 `m6a-ci`/`m6a-rag-ci` 报告跑等价内联校验 PASS。
+- Actions 远程阻塞：无 git remote、`gh` token 无效；未尝试登录/创建仓库/推送。主 Agent 合并后尝试远程实跑或记录阻塞。
 
-### 7.3 步骤 2 验证 / handoff 追加
+### 7.3 步骤 2 验证 / 冒烟证据（本机 2026-12-16）
 
-- 待填：compose/前端容器/Chromium 冒烟证据、CI workflow 变更、Actions 远程阻塞、最终全量门禁与残余风险；由步骤 2 subagent 追加，主 Agent 复核补充。
+- `docker compose -f infra/docker-compose.yml config --quiet`（无 env 文件）exit 0；`pytest tests/backend/test_m6a_compose.py -q` 6 passed。
+- 本地全栈构建/起服：用空 env-file + 显式 `EMBEDDING_PROVIDER=fake`、空 key、dev 占位 secret 执行 `docker compose ... up -d --build` exit 0，6 服务全部 healthy（backend/chroma/fixture/frontend/mysql/redis；backend/frontend restart=0，backend 日志 `Application startup complete`，无 Traceback/ERROR）。
+- 网络限制（未伪造）：Docker build 对 ghcr/deb.debian.org 出现瞬时 TLS/连接失败，重试通过；宿主机 Docker 网络访问 `storage.googleapis.com` 仅 ~37KB/s、`cdn.playwright.dev` TLS EOF，首次默认源 build 失败/超时（15 分钟）；本地通过可选 `PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright` 提供相同 revision 浏览器包完成真实构建（Chrome for Testing 160.0.8195.19 / headless shell 131MB / ffmpeg 1013 装入 `/ms-playwright`），默认 Dockerfile/CI 仍用 Playwright 官方源。`libatomic1` 为 python:3.12-slim 实际必需（首次 build 报缺 `libatomic.so.1`）。
+- 冒烟（仅 loopback）：backend `/healthz` 200 `{"status":"ok","database":"ok","redis":"ok","fixture":"ok"}`；fixture `/healthz` 200 `status=ok,service=fixture,database=ok`；Chroma `GET /api/v2/heartbeat` 200 且含 `nanosecond heartbeat`；frontend `/` 200 `text/html` 含 `<div id="root">`（484 bytes），SPA 回退路径 `/spa/fallback/path` 200 HTML；frontend `/healthz` 200 返回同一 backend JSON；经 frontend 代理 `GET /api/audit/verify`（`X-Demo-User: finance`）200 `{"valid":true,"count":30}`。
+- 容器内 Chromium/Chroma：`backend` 容器默认用户 `appuser` uid 10001，`PLAYWRIGHT_BROWSERS_PATH=/ms-playwright` 可读；`BrowserSession.from_base_url("http://fixture:8100")` observe `/northshop` → `ok=True`、refs=84、blocked_requests=0、关闭后 `closed=True, browser_connected=False, pages=0`。容器内 `ChromaVectorStore(mode=http, host=chroma, port=8000)` heartbeat 返回 int、`collection_exists("policy_chunks_v1")=False`（fresh 卷未 ingest，符合预期；需政策 QA 数据时运行 `scripts/rebuild_rag_collections.py`）。
+- 并发脚本（Should，已完成）：`uv run python scripts/check_browser_concurrency.py` → `browser concurrency check PASS: sessions=10 observe_ok=10 extract_ok=10 side_effect_audit_events=0 lingering_browser_threads=0`（临时 SQLite fixture + 10 并发真实 Chromium，离线/无 key/不读 `.env`/仅 127.0.0.1；独立检查不进 golden 30）。
+- 结束：`docker compose ... down`（不带 `-v`）移除 6 容器/网络，保留命名卷 `infra_mysql_data`/`infra_chroma_data`；`docker ps` 仅剩 `n8n`（全程未触碰）。
+- 本地门禁：`ruff check backend/ fixture/ eval/ tests/ scripts/` 通过；`mypy backend/ fixture/ eval/ tests/`（144 files）通过 + 新脚本 mypy 通过；`pytest -m "not mysql" -q` **414 passed, 30 deselected**；`pytest -m "not mysql and not browser" -q` **399 passed, 45 deselected**；frontend `npm run typecheck` / `npm run test`（12 files/96 tests）/ `npm run build` 通过；`detect-secrets-hook --baseline .secrets.baseline $(git ls-files)` exit 0（测试中 `PLAYWRIGHT_BROWSERS_PATH` 被 Base64 检测误报，用 inline `# pragma: allowlist secret` 标注，无真实 secret）。
+- 偏差/未运行：步骤 2 未重跑 `pytest -m mysql`（步骤 1 已 30 passed；步骤 2 未改 eval/DB/backend 逻辑）；未重跑 Real/RAG Real；未改 `README.md`/`AGENTS.md`/`docs/project-state.md`（主 Agent 合并后同步）；`docs/eval/m6-ci-summary.md` 仅追加 CI 链接说明，未改步骤 1 数据。
+
+### 7.4 步骤 2 重点 review 文件
+
+- `infra/docker-compose.yml`、`backend/Dockerfile`、`frontend/Dockerfile`、`frontend/nginx.conf`、`.env.example`、`infra/README.md`、`infra/mysql/init/01-test-databases.sql`
+- `.github/workflows/ci.yml`、`tests/backend/test_m6a_compose.py`、`scripts/check_browser_concurrency.py`
 
 ## 8. 给 M6b 的接口
 
