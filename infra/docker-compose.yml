@@ -1,6 +1,7 @@
 services:
   mysql:
     image: mysql:8.4
+    restart: unless-stopped
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-procurepilot}
       MYSQL_USER: ${MYSQL_USER:-procurepilot}
@@ -13,6 +14,8 @@ services:
       - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+      # Fresh-volume only: also creates procurepilot_test / procurepilot_fixture_eval for tests.
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
       interval: 5s
@@ -22,6 +25,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -30,18 +34,37 @@ services:
       timeout: 3s
       retries: 10
 
+  chroma:
+    image: chromadb/chroma:1.5.9
+    restart: unless-stopped
+    environment:
+      ANONYMIZED_TELEMETRY: "FALSE"
+    ports:
+      - "127.0.0.1:${CHROMA_PORT:-8001}:8000"
+    volumes:
+      # The chroma image persists data under /data (not /chroma/chroma).
+      - chroma_data:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /api/v2/heartbeat HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q 'nanosecond heartbeat' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
   fixture:
     build:
       context: ..
       dockerfile: fixture/Dockerfile
+    restart: unless-stopped
     depends_on:
       mysql:
         condition: service_healthy
     environment:
       FIXTURE_DATABASE_URL: mysql+pymysql://${MYSQL_USER:-procurepilot}:${MYSQL_PASSWORD:-procurepilot}@mysql:3306/${MYSQL_DATABASE:-procurepilot}?charset=utf8mb4
-      FIXTURE_APPROVAL_SECRET: ${APPROVAL_SIGNING_SECRET:?set APPROVAL_SIGNING_SECRET in .env}
-      FIXTURE_DEV_MODE: ${FIXTURE_DEV_MODE:-false}
-      FIXTURE_ADMIN_TOKEN: ${FIXTURE_ADMIN_TOKEN:?set FIXTURE_ADMIN_TOKEN in .env}
+      # Single local dev placeholder shared with backend APPROVAL_SIGNING_SECRET.
+      FIXTURE_APPROVAL_SECRET: ${APPROVAL_SIGNING_SECRET:-dev-only-approval-secret-change-me}
+      FIXTURE_DEV_MODE: "false"
+      FIXTURE_ADMIN_TOKEN: ${FIXTURE_ADMIN_TOKEN:-dev-only-change-me}
     ports:
       - "127.0.0.1:8100:8100"
     healthcheck:
@@ -55,6 +78,10 @@ services:
     build:
       context: ..
       dockerfile: backend/Dockerfile
+      args:
+        # Optional Playwright download mirror for restricted networks; empty uses defaults.
+        PLAYWRIGHT_DOWNLOAD_HOST: ${PLAYWRIGHT_DOWNLOAD_HOST:-}
+    restart: unless-stopped
     depends_on:
       mysql:
         condition: service_healthy
@@ -62,21 +89,55 @@ services:
         condition: service_healthy
       fixture:
         condition: service_healthy
+      chroma:
+        condition: service_healthy
     environment:
       APP_ENV: ${APP_ENV:-dev}
       APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-procurepilot}:${MYSQL_PASSWORD:-procurepilot}@mysql:3306/${MYSQL_DATABASE:-procurepilot}?charset=utf8mb4
       REDIS_URL: redis://redis:6379/0
       FIXTURE_BASE_URL: http://fixture:8100
-      FIXTURE_ADMIN_TOKEN: ${FIXTURE_ADMIN_TOKEN:?set FIXTURE_ADMIN_TOKEN in .env}
-      APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET:?set APPROVAL_SIGNING_SECRET in .env}
+      FIXTURE_ADMIN_TOKEN: ${FIXTURE_ADMIN_TOKEN:-dev-only-change-me}
+      FIXTURE_TIMEOUT_SECONDS: ${FIXTURE_TIMEOUT_SECONDS:-5}
+      APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET:-dev-only-approval-secret-change-me}
       APPROVAL_TIMEOUT_SECONDS: ${APPROVAL_TIMEOUT_SECONDS:-600}
+      CHROMA_MODE: http
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+      # Optional model keys default empty; compose defaults embedding to offline fake.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      DEEPSEEK_THINKING: ${DEEPSEEK_THINKING:-disabled}
+      DEEPSEEK_TIMEOUT_SECONDS: ${DEEPSEEK_TIMEOUT_SECONDS:-30}
+      DEEPSEEK_MAX_RETRIES: ${DEEPSEEK_MAX_RETRIES:-2}
+      DEEPSEEK_INPUT_PRICE_CNY_PER_MILLION: ${DEEPSEEK_INPUT_PRICE_CNY_PER_MILLION:-0}
+      DEEPSEEK_OUTPUT_PRICE_CNY_PER_MILLION: ${DEEPSEEK_OUTPUT_PRICE_CNY_PER_MILLION:-0}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fake}
+      SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:-}
+      SILICONFLOW_BASE_URL: ${SILICONFLOW_BASE_URL:-https://api.siliconflow.cn/v1}
+      SILICONFLOW_EMBEDDING_MODEL: ${SILICONFLOW_EMBEDDING_MODEL:-BAAI/bge-m3}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      DASHSCOPE_EMBEDDING_MODEL: ${DASHSCOPE_EMBEDDING_MODEL:-text-embedding-v4}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      EMBEDDING_CACHE_MAX_ENTRIES: ${EMBEDDING_CACHE_MAX_ENTRIES:-4096}
+      RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.25}
       MAX_STEPS: ${MAX_STEPS:-30}
       MAX_TOKENS_PER_RUN: ${MAX_TOKENS_PER_RUN:-80000}
       MAX_SECONDS_PER_RUN: ${MAX_SECONDS_PER_RUN:-300}
+      MAX_TOOL_CALLS_PER_RUN: ${MAX_TOOL_CALLS_PER_RUN:-60}
+      MAX_COST_CNY_PER_RUN: ${MAX_COST_CNY_PER_RUN:-0}
       RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
       RATE_LIMIT_CREATE_RUN_MAX: ${RATE_LIMIT_CREATE_RUN_MAX:-60}
       RATE_LIMIT_APPROVAL_MAX: ${RATE_LIMIT_APPROVAL_MAX:-120}
+      ASYNC_RUN_MAX_WORKERS: ${ASYNC_RUN_MAX_WORKERS:-2}
+      SSE_POLL_INTERVAL_SECONDS: ${SSE_POLL_INTERVAL_SECONDS:-0.5}
+      SSE_HEARTBEAT_INTERVAL_SECONDS: ${SSE_HEARTBEAT_INTERVAL_SECONDS:-15}
+      SSE_MAX_STREAM_SECONDS: ${SSE_MAX_STREAM_SECONDS:-120}
+      EVAL_REPORTS_DIR: /app/data/eval-reports
+      AUTOMATION_EVENT_SINK: ${AUTOMATION_EVENT_SINK:-null}
+      AUTOMATION_EVENT_LOG: /app/data/automation/events.jsonl
     command:
       - sh
       - -c
@@ -90,13 +151,22 @@ services:
       retries: 12
       start_period: 15s
 
-  chroma:
-    image: chromadb/chroma:1.5.9
-    profiles: ["m4"]
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
     ports:
-      - "127.0.0.1:8001:8000"
-    volumes:
-      - chroma_data:/chroma/chroma
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
 volumes:
   mysql_data:
