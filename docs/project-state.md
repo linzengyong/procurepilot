@@ -4,7 +4,7 @@
 - 仓库：`D:\workspace\procurepilot`
 - 当前分支：`main`（工作树干净；未推送远程；GitHub 仓库尚未创建）
 - 最新提交：`705c68c Merge M4b2: RAG QA baseline evaluation, 5 RAG scenarios (21 total), CI and Real acceptance`（M4 最终合并；本 checkpoint 随后单独提交）
-- 当前阶段：**M0 + M1（M1a/M1b1/M1b2）+ M2（M2a/M2b）+ M3（M3a/M3b）+ M4（M4a/M4b1/M4b2）全部完成**；下一步 **M5（React 前端 + SSE + 只读运行图）**，尚未开始，待用户确认启动。
+- 当前阶段：**M0 + M1（M1a/M1b1/M1b2）+ M2（M2a/M2b）+ M3（M3a/M3b）+ M4（M4a/M4b1/M4b2）全部完成**；下一步 **M5（React 前端 + SSE + 只读运行图）**，尚未开始。**M5 UI 方向已讨论并获用户认可（见 `docs/design/m5-ui.md`），等待用户压缩上下文后明确“继续 M5”再写任务卡/切分支。**
 
 ## 1. 已完成的里程碑
 
@@ -80,18 +80,26 @@
 - Docker backend/fixture 镜像未装 Chromium binary；容器内 runtime/browser probes 需宿主/CI Chromium；backend 镜像包含 chromadb 依赖但 M4 未重建全量容器（M6a 做）。
 - `reconfirm` 后不重跑 PolicyEngine（新金额由审批卡展示、主管再次审批）；reconfirm 时 graph 恢复失败仅可能残留旧 checkpoint 挂起；`backend/app/service.py`/`runtime_service.py` 较大；M1 限制（超时对账查不到→failed+manual_intervention，不自动同 key 重提）保留。
 
-## 5. 下一步（M5：React 前端 + SSE + 只读运行图；待用户确认启动）
+## 5. 下一步（M5：React 前端 + SSE + 只读运行图；待用户压缩后确认启动）
 
-1. 在 `main` 写 M5 任务卡并切分支（建议 `feat/m5-frontend-runtime-graph`）；先读本文件、`docs/mvp-contract.md` §5/§9/§11 M5、`docs/tasks/M0-M8.md` M5、`docs/handoff/M4a.md`/`M4b1.md`/`M4b2.md`、`docs/design/rag.md`、`backend/README.md`、`eval/README.md`、`.env.example`。
-2. 交付：React + Vite + TypeScript + Ant Design X/agentic-ui；流式对话（SSE，`event_id`/`Last-Event-ID` 重连）与后端流式接口；审批卡（动作/参数/副作用/页面摘要/预期结果/金额/批准/拒绝/理由，操作绑定后端状态）；React Flow 只读运行图（节点状态/工具调用/审批中断/耗时/回放，可降级静态图）；RAG 引用卡片（复用 `POST /api/rag/policy/query` 与 runtime `policy_citations`/`policy_retrieval`）；只读评测结果表格（不做图表看板）；90 秒 demo 脚本；新增 5 条场景（总 26，建议 happy+2/transient+2/recovery+1，既有 21 条不改）+ CI/Real 回归；XSS/注入渲染与审批卡状态绑定 review；前端测试与构建；文档更新。
-3. 之后 M6a：再 +4 条到 30（happy+1/transient+2/recovery+1）+ 全量 Docker Compose（含 Chroma 接线/backend 镜像 Chromium 或说明）+ CI 30/30；M6b：完整 Real Gate（30 条 pass@1≥0.9、安全 6×3、RAG/成本/P95 报告、MVP Gate）；M7 呈现（README/视频/博客/简历）；M8 缓冲/Release。
-4. 新想法先写 `docs/post-mvp.md`；MVP Gate 前不改合同；`eval/gate.yaml` 修改需 ADR；新增依赖需人类批准。
+**M5 UI 方向（2026-12-16 已获用户认可，详见 `docs/design/m5-ui.md`）**：
+- 现代 Agent 产品感、简约可信，不做企业后台/图表看板/拖拽画布/多页面路由；非技术面试官 3 秒看懂“在做什么 / 是否需要审批 / 结果与依据”。
+- 单页工作台：顶栏（品牌/政策 v1/角色切换 员工·主管·财务/`工作台 | 评测` 两态切换）；左栏（新建采购/示例任务/最近运行）；主区（空状态 + 任务流 + 推荐卡/政策引用 chip + **琥珀色审批卡** + 结果卡 + 输入框）；右栏两 tab：`运行图`（默认，React Flow 只读固定节点/状态/耗时/节点摘要/简单回放/列表降级）+ `政策依据`（引用卡片 + 轻量“问政策”调用 `POST /api/rag/policy/query` 展示回答或拒答）；`评测` 视图只读摘要+表格。
+- 视觉：浅色中性底 + 白卡 + 深墨字，主色深青/墨绿（约 `#0F766E` 附近）+ 审批琥珀/成功绿/拒绝红；细边框/10–12px 圆角/轻阴影/充足留白；系统字体；150–200ms 微动效；Ant Design X 对话组件 + Ant Design 基础组件 + `@xyflow/react` 自定义简洁节点；纯文本渲染、禁 `dangerouslySetInnerHTML`，XSS/注入渲染 review。
+- 审批交互：角色取自顶部 demo 会话，员工时审批按钮禁用提示切主管；批准/拒绝（可带理由）真实落后端；拒绝后不自动重跑；stale→“报价已变更，需要重新确认”调 reconfirm；超时→“审批已过期，默认拒绝”；通过→“订单已创建 · 等待人工付款”结果卡（无支付按钮）。
+- 技术增量：后端异步启动入口 + `GET /api/runs/{run_id}/events` SSE（持久化步骤/状态驱动，`event_id` + `Last-Event-ID` 重连续传/刷新恢复；审批/拒绝/reconfirm/resume 后重新接流）；前端 `fetch` + ReadableStream 封装 SSE（带 `X-Demo-User`/`Last-Event-ID`）；`GET /api/eval/summary`（本地最新报告优先、脱敏示例快照回退）；前端依赖仅合同栈（精确版本/许可证在 M5 任务卡列明）：`react/react-dom/vite/typescript/antd/@ant-design/x/@xyflow/react` + 最小测试工具，不引 Redux/axios/图表库/Tailwind。
+- **用户确认的敏捷交付策略**：先搭前端框架 + 设计 token + 样式骨架供人类尽早 review 观感，再接真实链路；后续新需求/新样式按工作量评估再决定是否修改，不提前过度抽象。建议拆分：
+  1. **M5a 前端框架 + 样式骨架**：Vite/React/TS 工程、CSS 变量/设计 token、四区布局骨架、空状态/推荐卡/审批卡各状态/引用卡/运行图节点外观/评测表样式、无横向滚动与基础组件测试（评审观感，不宣称功能完成）。
+  2. **M5b 真实链路接入**：后端异步启动 + SSE + 评测摘要；接入真实创建任务/进度流/审批/拒绝/reconfirm/结果/运行图回放/政策引用与问政策；刷新/重连恢复。
+  3. **M5c 完善与验收**：评测只读表格、+5 条场景（建议 happy+2/transient+2/recovery+1 → 26，既有 21 条不改）、CI/Real 回归、90 秒 demo 脚本、XSS/审批状态/布局 review、文档与 handoff。
+4. 之后 M6a：再 +4 条到 30（happy+1/transient+2/recovery+1）+ 全量 Docker Compose（含 Chroma 接线/backend 镜像 Chromium 或说明）+ CI 30/30 + 指标聚合；M6b：完整 Real Gate（30 条 pass@1≥0.9、安全 6×3、RAG/成本/P95 报告、MVP Gate）；M7 呈现（README/视频/博客/简历）；M8 缓冲/Release。
+5. 新想法先写 `docs/post-mvp.md`；MVP Gate 前不改合同；`eval/gate.yaml` 修改需 ADR；新增依赖需人类批准（M5 前端依赖版本/许可证在任务卡列明）。
 
 ## 6. 压缩后恢复阅读清单
 
 1. 本文件 `docs/project-state.md`
 2. `docs/mvp-contract.md` v0.2（范围/验收/砍单阶梯）
-3. `docs/tasks/M0-M8.md` M5 段；M4 任务卡（`docs/tasks/M4a-policy-rag.md`、`M4b1-model-gateway-rag-api.md`、`M4b2-rag-eval-scenarios.md`）作为实现/接口参考
+3. `docs/design/m5-ui.md`（M5 UI 方向已确认 + 敏捷拆分）；`docs/tasks/M0-M8.md` M5 段；M4 任务卡（`docs/tasks/M4a-policy-rag.md`、`M4b1-model-gateway-rag-api.md`、`M4b2-rag-eval-scenarios.md`）作为实现/接口参考
 4. `docs/handoff/M4a.md`、`docs/handoff/M4b1.md`、`docs/handoff/M4b2.md`、`docs/handoff/M3a.md`、`docs/handoff/M3b.md`
 5. `docs/design/rag.md`、`docs/design/security-contract.md`、`docs/design/eval-protocol.md`、`docs/adr/0001-tech-stack.md`、`docs/adr/0003-agent-state-machine.md`
 6. `backend/README.md`、`eval/README.md`、`fixture/README.md`、`AGENTS.md`、`docs/eval/m4-{ci,real}-summary.md`、`docs/eval/m4-rag-{ci,real}-summary.md`
