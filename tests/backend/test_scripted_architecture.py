@@ -78,7 +78,6 @@ def test_backend_does_not_import_fixture_eval_or_forbidden_runtime_packages() ->
         "langchain",
         "mcp",
         "n8n",
-        "chromadb",
         "sentence_transformers",
     }
     approved_runtime_packages = {"langgraph", "playwright", "langchain_core"}
@@ -97,6 +96,11 @@ def test_backend_does_not_import_fixture_eval_or_forbidden_runtime_packages() ->
                 root = module.split(".")[0]
                 if root in forbidden_roots:
                     violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+                elif root == "chromadb" and layer != "rag":
+                    violations.append(
+                        f"{path.relative_to(REPO_ROOT)} ({layer}) imports approved runtime "
+                        f"package {module} outside rag"
+                    )
                 elif root in approved_runtime_packages and layer not in {"agent", "model"}:
                     violations.append(
                         f"{path.relative_to(REPO_ROOT)} ({layer}) imports approved runtime "
@@ -134,9 +138,24 @@ def test_backend_layering_app_does_not_import_from_agent_and_agent_does_not_impo
     assert violations == []
 
 
-def test_backend_model_package_replaced_placeholder_and_rag_gateway_absent() -> None:
+def test_backend_model_and_rag_foundations_exist_and_gateway_absent() -> None:
     model_files = {path.name for path in (BACKEND_ROOT / "model").rglob("*.py")}
-    assert {"__init__.py", "provider.py", "fake.py"} <= model_files
+    assert {"__init__.py", "provider.py", "fake.py", "embedding.py"} <= model_files
     assert (BACKEND_ROOT / "agent" / "policies" / "policy_v1.json").is_file()
-    assert not (BACKEND_ROOT / "rag").exists()
+    rag_files = {
+        path.relative_to(BACKEND_ROOT / "rag").as_posix()
+        for path in (BACKEND_ROOT / "rag").rglob("*")
+        if path.is_file()
+    }
+    assert {
+        "corpus.py",
+        "chunking.py",
+        "citations.py",
+        "vector_store.py",
+        "ingestion.py",
+        "retrieval.py",
+        "metadata.py",
+        "corpus/policy_v1.json",
+        "corpus/product_catalog_v1.json",
+    } <= rag_files
     assert not (BACKEND_ROOT / "gateway").exists()

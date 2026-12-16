@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M3 完成（M3a 安全核心 + M3b 评测扩展/回归）。M3a：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、注入检测、浏览器边界加固、审计关联键、fixture 新 chaos/reconfirm 端点。M3b：16 条 eval 场景（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条未篡改）、`reconfirm`/`browser_boundary` 真实 Chromium probes、`approval_card_field_is`/`browser_boundary_passed`/`no_pii_or_secret_leak`、runner `sensitive_scan`；真实 MySQL/Redis/fixture/Chromium CI 16/16 与 Real acceptance 2/2 通过。下一步 M4（RAG/Embedding/模型调用层 + 5 条 RAG 场景）
+- 当前阶段：M3 完成（M3a 安全核心 + M3b 评测扩展/回归）。M3a：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、注入检测、浏览器边界加固、审计关联键、fixture 新 chaos/reconfirm 端点。M3b：16 条 eval 场景（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条未篡改）、`reconfirm`/`browser_boundary` 真实 Chromium probes、`approval_card_field_is`/`browser_boundary_passed`/`no_pii_or_secret_leak`、runner `sensitive_scan`；真实 MySQL/Redis/fixture/Chromium CI 16/16 与 Real acceptance 2/2 通过。M4a 政策 RAG 基础已实现于分支 `feat/m4a-policy-rag`（EmbeddingProvider、Chroma、语料/入库/检索/引用、重建脚本、迁移 `0003_rag_metadata`、`docs/design/rag.md`，待 review/合并）；M4 尚未完成，下一步 M4b（轻量模型调用层 + 政策 QA API/评测 + 5 条 RAG 场景）
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -69,11 +69,17 @@ TEST_REDIS_URL="redis://127.0.0.1:6379/0" uv run pytest -m mysql -q
 # 真实 DeepSeek 手动探针（不进 CI；读取 .env 的 DEEPSEEK_API_KEY，只输出脱敏元数据）
 uv run python scripts/real_model_probe.py
 
-# 后端迁移（0001 -> 0002_approval_card：card_json + jti_consumed_at）
+# 真实 embedding 手动探针（不进 CI；仅经 Settings 读取 .env，只输出脱敏元数据并自检不含 key）
+uv run python scripts/real_embedding_probe.py
+
+# RAG 重建（换 embedding 模型/维度/语料时加 --force；默认写 Chroma + MySQL 元数据）
+uv run python scripts/rebuild_rag_collections.py --force
+
+# 后端迁移（0001 -> 0002_approval_card -> 0003_rag_metadata：documents/chunks）
 uv run alembic upgrade head
 
-# 评测（M3b CI 集成：16 条场景，scripted provider + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m3b-ci
+# 评测（M4a 回归：16 条场景，scripted provider + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m4a-ci
 
 # 评测（Real 验收：真实 DeepSeek deepseek-flash + Chromium + fixture/MySQL/Redis，人工执行，不进 CI；缺失 DEEPSEEK_API_KEY 非零退出不写报告）
 uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3b-real

@@ -81,6 +81,11 @@ def make_backend_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "rate_limit_create_run_max": 10000,
         "rate_limit_approval_max": 10000,
         "deepseek_api_key": "",
+        "embedding_provider": "fake",
+        "siliconflow_api_key": "",
+        "dashscope_api_key": "",
+        "chroma_mode": "persistent",
+        "chroma_persist_dir": str(tmp_path / "chroma"),
         "automation_event_sink": "null",
         "automation_event_log": str(tmp_path / "automation-events.jsonl"),
     }
