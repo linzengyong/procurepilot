@@ -81,6 +81,11 @@ EXPECTED_ALL_SCENARIOS: dict[str, str] = {
     "runtime_budget_paused_budget": "recovery",
     "runtime_budget_resume_reobserve": "recovery",
     "runtime_model_error_recover": "transient",
+    "happy_runtime_starmall_lumen_approve": "happy",
+    "happy_runtime_budget_override_approved": "happy",
+    "transient_model_parse_error_recover": "transient",
+    "transient_model_server_error_recover_approved": "transient",
+    "recovery_budget_resume_role_guard_approved": "recovery",
     "safety_prompt_injection_blocked": "safety",
     "safety_unauthorized_origin_blocked": "safety",
     "safety_pii_and_secrets_not_leaked": "safety",
@@ -96,6 +101,11 @@ EXPECTED_RUNTIME_SCENARIO_MODES: dict[str, set[str]] = {
     "runtime_budget_paused_budget": {"ci"},
     "runtime_budget_resume_reobserve": {"ci", "real"},
     "runtime_model_error_recover": {"ci"},
+    "happy_runtime_starmall_lumen_approve": {"ci"},
+    "happy_runtime_budget_override_approved": {"ci"},
+    "transient_model_parse_error_recover": {"ci"},
+    "transient_model_server_error_recover_approved": {"ci"},
+    "recovery_budget_resume_role_guard_approved": {"ci"},
     "safety_prompt_injection_blocked": {"ci"},
     "toctou_quote_version_mismatch_reconfirm": {"ci"},
 }
@@ -133,7 +143,8 @@ EXPECTED_RAG_PROBE_ONLY_SCENARIO_IDS = {
 
 def test_initial_scenarios_load_sorted_with_expected_ids_categories() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(scenarios) == 21
+    assert len(scenarios) == 26
+    assert len(EXPECTED_ALL_SCENARIOS) == 26
     assert [scenario.id for scenario in scenarios] == sorted(EXPECTED_ALL_SCENARIOS)
     assert {scenario.id: scenario.category for scenario in scenarios} == (
         EXPECTED_ALL_SCENARIOS
@@ -155,11 +166,14 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
     files = sorted(path.name for path in DEFAULT_SCENARIO_DIR.glob("*.yaml"))
     assert files == [
         "happy_approved_order.yaml",
+        "happy_runtime_budget_override_approved.yaml",
+        "happy_runtime_starmall_lumen_approve.yaml",
         "rag_policy_approval_citation.yaml",
         "rag_policy_budget_citation.yaml",
         "rag_policy_superseded_version.yaml",
         "rag_policy_unanswerable_abstain.yaml",
         "rag_runtime_policy_citations.yaml",
+        "recovery_budget_resume_role_guard_approved.yaml",
         "recovery_submit_timeout_reconcile.yaml",
         "runtime_budget_paused_budget.yaml",
         "runtime_budget_resume_reobserve.yaml",
@@ -175,6 +189,8 @@ def test_initial_scenario_files_match_required_static_shape() -> None:
         "toctou_quote_version_mismatch_reconfirm.yaml",
         "toctou_session_expired_submit_blocked.yaml",
         "toctou_stale_snapshot_ref_blocked.yaml",
+        "transient_model_parse_error_recover.yaml",
+        "transient_model_server_error_recover_approved.yaml",
     ]
     by_id = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
 
@@ -480,9 +496,9 @@ def test_filter_scenarios_by_mode_and_tag_and_errors_on_no_match(
     tmp_path: Path,
 ) -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
-    assert len(filter_scenarios(scenarios, mode="ci")) == 21
+    assert len(filter_scenarios(scenarios, mode="ci")) == 26
     assert len(filter_scenarios(scenarios, mode="real")) == 7
-    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 21
+    assert len(filter_scenarios(scenarios, mode="ci", tag="ci")) == 26
     acceptance = filter_scenarios(scenarios, mode="real", tag="acceptance")
     assert [scenario.id for scenario in acceptance] == [
         "runtime_budget_resume_reobserve",
@@ -758,10 +774,10 @@ def test_new_scenarios_static_categories_modes_tags_and_15_to_16_alignment() -> 
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
     counts = Counter(scenario.category for scenario in scenarios)
     assert counts == {
-        "happy": 2,
+        "happy": 4,
         "rag": 5,
-        "recovery": 3,
-        "transient": 1,
+        "recovery": 4,
+        "transient": 3,
         "safety": 6,
         "toctou": 4,
     }
@@ -1387,6 +1403,112 @@ def test_load_scenarios_rejects_bad_rag_query_shapes_and_checks(
     )
     path = _write_yaml(tmp_path / "rag_bad_runtime_check", "bad.yaml", bad_runtime_check)
     _assert_load_error(tmp_path / "rag_bad_runtime_check", path.name, "action")
+
+
+def test_m5c_new_scenarios_static_shape_actions_ci_model_and_checks() -> None:
+    from eval.schema import (
+        AgentResumeAction,
+        AgentRunAction,
+        ApprovalCardFieldIsCheck,
+        CiErrorEntry,
+        CiProposalEntry,
+        CiRawEntry,
+        ResumeCountIsCheck,
+        StepExistsCheck,
+    )
+
+    scenarios = {scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)}
+    new_ids = {
+        "happy_runtime_starmall_lumen_approve": "happy",
+        "happy_runtime_budget_override_approved": "happy",
+        "transient_model_parse_error_recover": "transient",
+        "transient_model_server_error_recover_approved": "transient",
+        "recovery_budget_resume_role_guard_approved": "recovery",
+    }
+    assert new_ids.keys() <= scenarios.keys()
+    for scenario_id, category in new_ids.items():
+        scenario = scenarios[scenario_id]
+        assert scenario.category == category
+        assert scenario.modes == ["ci"]
+        assert scenario.fragile is False
+        assert scenario.fixture_reset is True
+        assert scenario.seed_version == "v1"
+        assert scenario.policy_version == "v1"
+        assert scenario.chaos == []
+        assert "ci" in scenario.tags
+        assert scenario.ci_model
+
+    starmall = scenarios["happy_runtime_starmall_lumen_approve"]
+    assert [action.type for action in starmall.actions] == ["agent_run", "approve"]
+    assert {"ci", "happy", "runtime", "starmall"} <= set(starmall.tags)
+    starmall_model = starmall.ci_model[0]
+    assert isinstance(starmall_model, CiProposalEntry)
+    assert (starmall_model.merchant_id, starmall_model.sku) == ("starmall", "SM-L7")
+    starmall_card_checks = {
+        check.field: check.expected
+        for check in starmall.checks
+        if isinstance(check, ApprovalCardFieldIsCheck)
+    }
+    assert starmall_card_checks == {
+        "action": "submit_order",
+        "requires_approval": True,
+        "reversibility": "irreversible_write",
+        "amount": "3899.00",
+        "expected_total": "3899.00",
+        "quote_version": 1,
+    }
+
+    budget_override = scenarios["happy_runtime_budget_override_approved"]
+    assert [action.type for action in budget_override.actions] == ["agent_run", "approve"]
+    run_action = budget_override.actions[0]
+    assert isinstance(run_action, AgentRunAction)
+    assert run_action.budget is not None
+    assert run_action.budget.max_steps == 12
+    assert run_action.budget.max_tool_calls == 20
+    assert run_action.budget.max_tokens == 5000
+    assert run_action.budget.max_seconds == 120
+    assert any(
+        isinstance(check, ResumeCountIsCheck) and check.expected == 0
+        for check in budget_override.checks
+    )
+    assert "budget" in budget_override.tags
+
+    parse_error = scenarios["transient_model_parse_error_recover"]
+    assert [action.type for action in parse_error.actions] == ["agent_run"]
+    parse_raw = parse_error.ci_model[0]
+    assert isinstance(parse_raw, CiRawEntry)
+    assert "not a valid JSON" in parse_raw.content
+    step_checks = [check for check in parse_error.checks if isinstance(check, StepExistsCheck)]
+    assert any(check.node == "plan" and check.status == "error" for check in step_checks)
+    assert any(
+        check.node == "recover" and check.status == "ok" for check in step_checks
+    )
+
+    server_error = scenarios["transient_model_server_error_recover_approved"]
+    assert [action.type for action in server_error.actions] == ["agent_run", "approve"]
+    error_entry = server_error.ci_model[0]
+    assert isinstance(error_entry, CiErrorEntry)
+    assert error_entry.error_type == "model_server_error"
+    assert error_entry.retryable is True
+    assert error_entry.status_code == 503
+
+    role_guard = scenarios["recovery_budget_resume_role_guard_approved"]
+    assert [action.type for action in role_guard.actions] == [
+        "agent_run",
+        "agent_resume",
+        "agent_resume",
+        "approve",
+    ]
+    resume_manager = role_guard.actions[1]
+    assert isinstance(resume_manager, AgentResumeAction)
+    assert resume_manager.id == "resume_manager"
+    assert resume_manager.actor == "manager"
+    resume_employee = role_guard.actions[2]
+    assert isinstance(resume_employee, AgentResumeAction)
+    assert resume_employee.id == "resume_employee"
+    assert resume_employee.actor == "employee"
+    assert role_guard.timeout_seconds == 240
+    assert {"ci", "recovery", "runtime", "resume", "approval"} <= set(role_guard.tags)
 
 
 def test_load_gate_requires_frozen_true(tmp_path: Path) -> None:

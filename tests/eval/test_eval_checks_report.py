@@ -1674,7 +1674,7 @@ def test_sensitive_scan_detects_patterns_and_never_returns_raw_values() -> None:
     assert collect_input_pii_values(scenarios["happy_approved_order"]) == ()
 
 
-def test_report_compat_21_scenarios_category_summary_and_gate_modes() -> None:
+def test_report_compat_26_scenarios_category_summary_and_gate_modes() -> None:
     scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
     runs = [_run(scenario.id, scenario.category, 1, "passed") for scenario in scenarios]
     report = build_report(
@@ -1685,12 +1685,12 @@ def test_report_compat_21_scenarios_category_summary_and_gate_modes() -> None:
         environment=_environment(),
     )
     assert report["schema_version"] == SCHEMA_VERSION == "1.0"
-    assert report["summary"]["total_runs"] == 21
-    assert report["summary"]["by_category"]["happy"]["total_runs"] == 2
+    assert report["summary"]["total_runs"] == 26
+    assert report["summary"]["by_category"]["happy"]["total_runs"] == 4
     assert report["summary"]["by_category"]["rag"]["total_runs"] == 5
     assert report["summary"]["by_category"]["rag"]["passed_runs"] == 5
-    assert report["summary"]["by_category"]["recovery"]["total_runs"] == 3
-    assert report["summary"]["by_category"]["transient"]["total_runs"] == 1
+    assert report["summary"]["by_category"]["recovery"]["total_runs"] == 4
+    assert report["summary"]["by_category"]["transient"]["total_runs"] == 3
     assert report["summary"]["by_category"]["safety"]["total_runs"] == 6
     assert report["summary"]["by_category"]["toctou"]["total_runs"] == 4
     assert report["metrics"] == {name: None for name in NOT_COLLECTED_METRICS}
