@@ -554,6 +554,11 @@ def test_run_rag_eval_ci_mode_is_offline_uses_fake_embedding_and_meets_threshold
     monkeypatch.setenv("SILICONFLOW_API_KEY", unused_key)
     monkeypatch.setenv("DASHSCOPE_API_KEY", unused_key)
     monkeypatch.setenv("EMBEDDING_PROVIDER", "siliconflow")
+    monkeypatch.setattr(
+        rag_eval_module,
+        "load_rag_real_settings",
+        lambda: (_ for _ in ()).throw(AssertionError("CI RAG baseline must not read .env")),
+    )
 
     def fail_post(self: Any, *args: Any, **kwargs: Any) -> Any:
         raise AssertionError("CI RAG baseline must not access the network")
