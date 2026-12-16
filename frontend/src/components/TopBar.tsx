@@ -1,7 +1,13 @@
 import { ApartmentOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { Segmented, Tooltip } from 'antd';
 import { ROLE_CAPABILITY_HINT } from '../domain/roles';
-import type { DemoRole, ViewMode } from '../types';
+import { cx } from '../lib/cx';
+import type {
+  AuditUiStatus,
+  DemoRole,
+  HealthUiStatus,
+  ViewMode,
+} from '../types';
 import styles from './TopBar.module.css';
 
 const ROLE_OPTIONS = [
@@ -18,6 +24,11 @@ const VIEW_OPTIONS = [
 export interface TopBarProps {
   role: DemoRole;
   view: ViewMode;
+  healthStatus: HealthUiStatus;
+  healthDetail?: string;
+  auditStatus: AuditUiStatus;
+  auditCount?: number;
+  auditReason?: string;
   onRoleChange: (role: DemoRole) => void;
   onViewChange: (view: ViewMode) => void;
   onOpenRightPanel: () => void;
@@ -47,7 +58,53 @@ export function BrandMark({ size = 28 }: { size?: number }) {
   );
 }
 
-export function TopBar({ role, view, onRoleChange, onViewChange, onOpenRightPanel }: TopBarProps) {
+function healthLabel(status: HealthUiStatus): string {
+  if (status === 'ok') {
+    return '后端已连接';
+  }
+  if (status === 'unavailable') {
+    return '后端不可用';
+  }
+  return '后端待连接';
+}
+
+function auditLabel(status: AuditUiStatus): string {
+  if (status === 'valid') {
+    return '审计链有效';
+  }
+  if (status === 'invalid') {
+    return '审计校验失败';
+  }
+  return '审计待校验';
+}
+
+export function TopBar({
+  role,
+  view,
+  healthStatus,
+  healthDetail,
+  auditStatus,
+  auditCount,
+  auditReason,
+  onRoleChange,
+  onViewChange,
+  onOpenRightPanel,
+}: TopBarProps) {
+  const healthTip =
+    healthDetail ??
+    (healthStatus === 'ok'
+      ? '后端 /healthz 正常（数据库、Redis、fixture 均可用）'
+      : healthStatus === 'unavailable'
+        ? '后端 /healthz 不可用或服务降级'
+        : '正在检查后端 /healthz');
+  const auditTip =
+    auditStatus === 'valid'
+      ? `后端 /api/audit/verify 校验通过${typeof auditCount === 'number' ? `，共 ${auditCount} 条审计记录` : ''}`
+      : auditStatus === 'invalid'
+        ? `审计链校验未通过${auditReason ? `：${auditReason}` : ''}`
+        : auditStatus === 'unavailable'
+          ? '暂未取得后端审计校验结果'
+          : '正在校验后端审计链';
   return (
     <header className={styles.topbar} data-testid="topbar">
       <div className={styles.left}>
@@ -105,10 +162,39 @@ export function TopBar({ role, view, onRoleChange, onViewChange, onOpenRightPane
           />
         </div>
 
-        <Tooltip title="M5a 样式骨架：所有数据为静态预览，未连接后端">
-          <span className={styles.previewBadge} data-testid="preview-badge">
-            <span className={styles.previewDot} aria-hidden="true" />
-            界面预览
+        <Tooltip title={healthTip}>
+          <span
+            className={cx(
+              styles.statusBadge,
+              healthStatus === 'ok'
+                ? styles.statusSuccess
+                : healthStatus === 'unavailable'
+                  ? styles.statusDanger
+                  : styles.statusNeutral,
+            )}
+            data-testid="backend-status-badge"
+            data-status={healthStatus}
+          >
+            <span className={styles.statusDot} aria-hidden="true" />
+            {healthLabel(healthStatus)}
+          </span>
+        </Tooltip>
+
+        <Tooltip title={auditTip}>
+          <span
+            className={cx(
+              styles.statusBadge,
+              auditStatus === 'valid'
+                ? styles.statusSuccess
+                : auditStatus === 'invalid'
+                  ? styles.statusDanger
+                  : styles.statusNeutral,
+            )}
+            data-testid="audit-status-badge"
+            data-status={auditStatus}
+          >
+            <span className={styles.statusDot} aria-hidden="true" />
+            {auditLabel(auditStatus)}
           </span>
         </Tooltip>
       </div>

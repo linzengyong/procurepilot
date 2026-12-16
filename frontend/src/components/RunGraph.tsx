@@ -119,6 +119,12 @@ const STATUS_META: Record<
     iconClass: styles.iconAmber ?? '',
     pillClass: styles.pillAmber ?? '',
   },
+  paused: {
+    label: NODE_STATUS_LABELS.paused,
+    icon: <PauseCircleOutlined />,
+    iconClass: styles.iconAmber ?? '',
+    pillClass: styles.pillAmber ?? '',
+  },
 };
 
 function statusClass(status: NodeStatus): string {
@@ -130,6 +136,7 @@ function statusClass(status: NodeStatus): string {
     case 'awaiting_approval':
     case 'stale':
     case 'expired':
+    case 'paused':
       return styles.nodeAmber ?? '';
     case 'policy_rejected':
     case 'failed':

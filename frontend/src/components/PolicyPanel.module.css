@@ -389,16 +389,4 @@
   line-height: 1.5;
 }
 
-.previewNote {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: var(--pp-text-muted);
-}
 
-.previewNote :global(.anticon) {
-  margin-top: 2px;
-  flex: none;
-}

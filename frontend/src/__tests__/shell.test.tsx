@@ -1,17 +1,40 @@
-import { fireEvent, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
 import App from '../App';
-import { PREVIEW_DEFAULT_TASK } from '../preview';
-import { forbidNetwork, renderWithProviders } from '../test/utils';
+import { DEFAULT_SAMPLE_TASK } from '../domain/sampleTasks';
+import { makeRunListItem } from '../test/fixtures';
+import { MockApi } from '../test/mockApi';
+import { renderWithProviders } from '../test/utils';
 
-describe('AppShell', () => {
-  it('renders brand, policy badge, role switch, view switch, honest preview labels and empty state', () => {
+describe('AppShell with real API status', () => {
+  let api: MockApi;
+
+  beforeEach(() => {
+    api = new MockApi();
+    api.install();
+  });
+
+  it('renders brand, policy badge, role/view switches, honest status badges and real recent runs', async () => {
+    api.runsList = {
+      status: 200,
+      body: {
+        items: [
+          makeRunListItem({ run_id: 'run_one', task: '采购手机一号', task_state: 'awaiting_approval' }),
+          makeRunListItem({ run_id: 'run_two', task: '采购手机二号', task_state: 'awaiting_payment' }),
+        ],
+        count: 2,
+      },
+    };
     renderWithProviders(<App />);
 
     expect(screen.getByTestId('topbar')).toHaveTextContent('ProcurePilot');
     expect(screen.getByTestId('topbar')).toHaveTextContent('受控采购 Agent');
     expect(screen.getByTestId('policy-version-badge')).toHaveTextContent('政策 v1');
-    expect(screen.getByTestId('preview-badge')).toHaveTextContent('界面预览');
+    expect(screen.queryByTestId('preview-badge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('preview-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('preview-state-bar')).not.toBeInTheDocument();
+    expect(screen.getByTestId('topbar')).not.toHaveTextContent('界面预览');
+    expect(screen.getByTestId('topbar')).not.toHaveTextContent('未连接后端');
 
     const roleSwitch = screen.getByTestId('role-switch');
     expect(within(roleSwitch).getByText('员工')).toBeInTheDocument();
@@ -22,14 +45,18 @@ describe('AppShell', () => {
     expect(within(viewSwitch).getByText('工作台')).toBeInTheDocument();
     expect(within(viewSwitch).getByText('评测')).toBeInTheDocument();
 
-    expect(screen.getByTestId('preview-banner')).toHaveTextContent(
-      '界面预览 · 样式骨架，未连接后端',
-    );
-    expect(screen.getByTestId('left-sidebar')).toBeInTheDocument();
+    const healthBadge = screen.getByTestId('backend-status-badge');
+    const auditBadge = screen.getByTestId('audit-status-badge');
+    await waitFor(() => expect(healthBadge).toHaveTextContent('后端已连接'));
+    await waitFor(() => expect(auditBadge).toHaveTextContent('审计链有效'));
+
+    const sidebar = screen.getByTestId('left-sidebar');
+    expect(sidebar).toBeInTheDocument();
     expect(screen.getByTestId('new-purchase')).toHaveTextContent('新建采购');
     expect(screen.getByText('示例任务')).toBeInTheDocument();
-    expect(screen.getByText('最近运行')).toBeInTheDocument();
-    expect(screen.getAllByTestId(/^recent-run-/)).toHaveLength(4);
+    expect(await screen.findByText('最近运行')).toBeInTheDocument();
+    expect(await screen.findByTestId('recent-run-run_one')).toHaveTextContent('采购手机一号');
+    expect(screen.getByTestId('recent-run-run_two')).toHaveTextContent('采购手机二号');
 
     expect(screen.getByTestId('right-tab-graph')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('right-tab-policy')).toBeInTheDocument();
@@ -38,34 +65,37 @@ describe('AppShell', () => {
     expect(empty).toHaveTextContent('受控的企业采购 Agent');
     expect(empty).toHaveTextContent('在政策约束下比价、校验、申请审批并创建待付款订单');
     expect(within(empty).getByTestId('use-example-task')).toHaveTextContent('使用示例任务');
-
-    const textarea = screen.getByPlaceholderText(/描述采购需求/);
-    expect(textarea).toHaveValue(PREVIEW_DEFAULT_TASK);
+    expect(empty).not.toHaveTextContent('查看预览流程');
+    expect(empty).toHaveTextContent('将提示词填入输入框');
+    expect(screen.getByPlaceholderText(/描述采购需求/)).toHaveValue(DEFAULT_SAMPLE_TASK);
+    expect(screen.queryByTestId('local-notice')).not.toBeInTheDocument();
   });
 
-  it('loads sample tasks and recent runs, and new purchase returns to the empty state', () => {
+  it('fills the composer from sample tasks and supports sidebar collapse and new purchase reset', async () => {
     renderWithProviders(<App />);
+    await screen.findByTestId('empty-state');
+    const textarea = screen.getByPlaceholderText(/描述采购需求/);
+    fireEvent.click(screen.getByTestId('sample-task-reconfirm'));
+    expect((textarea as HTMLTextAreaElement).value).toContain('重新确认');
+    expect(api.callsTo('POST', '/api/agent/runs/async')).toHaveLength(0);
 
-    fireEvent.click(screen.getByTestId('sample-task-stale'));
-    expect(screen.getByTestId('task-flow')).toBeInTheDocument();
-    expect(screen.getByText('报价已变更，需要重新确认')).toBeInTheDocument();
-    expect(screen.getByTestId('recent-run-stale')).toHaveAttribute('aria-current', 'true');
+    fireEvent.click(screen.getByTestId('sample-task-budget'));
+    expect(textarea).toHaveValue(DEFAULT_SAMPLE_TASK);
 
-    fireEvent.click(screen.getByTestId('recent-run-approved'));
-    expect(screen.getByTestId('result-card')).toHaveTextContent('订单已创建 · 等待人工付款');
-
-    fireEvent.click(screen.getByTestId('sample-task-pending'));
-    expect(screen.getByTestId('approval-card')).toHaveAttribute('data-status', 'pending');
+    const sidebar = screen.getByTestId('left-sidebar');
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+    fireEvent.click(screen.getByTestId('sidebar-toggle'));
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+    expect(screen.getByTestId('sidebar-toggle')).toHaveAttribute('aria-label', '展开左栏');
 
     fireEvent.click(screen.getByTestId('new-purchase'));
     expect(screen.getByTestId('empty-state')).toBeInTheDocument();
-    expect(screen.queryByTestId('task-flow')).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/描述采购需求/)).toHaveValue(PREVIEW_DEFAULT_TASK);
+    expect(screen.getByPlaceholderText(/描述采购需求/)).toHaveValue(DEFAULT_SAMPLE_TASK);
   });
 
-  it('renders default empty state fixed graph nodes and sidebar collapse', () => {
+  it('renders fixed graph nodes in the right panel', async () => {
     renderWithProviders(<App />);
-
+    await screen.findByTestId('empty-state');
     expect(screen.getByTestId('graph-node-observe')).toHaveTextContent('Observe');
     expect(screen.getByTestId('graph-node-plan')).toHaveTextContent('Plan');
     expect(screen.getByTestId('graph-node-validate')).toHaveTextContent('Validate');
@@ -75,24 +105,6 @@ describe('AppShell', () => {
     expect(screen.getByTestId('graph-node-approval_gate')).toHaveTextContent('Approval Gate');
     expect(screen.getByTestId('graph-node-recover')).toHaveTextContent('Recover');
     expect(screen.getByTestId('graph-empty-hint')).toHaveTextContent('固定 LangGraph 流程');
-
-    const sidebar = screen.getByTestId('left-sidebar');
-    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
-    fireEvent.click(screen.getByTestId('sidebar-toggle'));
-    expect(sidebar).toHaveAttribute('data-collapsed', 'true');
-    expect(screen.getByTestId('sidebar-toggle')).toHaveAttribute('aria-label', '展开左栏');
-  });
-
-  it('uses local preview state with zero network requests', () => {
-    const fetchSpy = forbidNetwork();
-    renderWithProviders(<App />);
-
-    fireEvent.click(screen.getByTestId('use-example-task'));
-    fireEvent.click(screen.getByTestId('preview-state-stale'));
-    fireEvent.click(screen.getByTestId('preview-state-expired'));
-    fireEvent.click(screen.getByTestId('preview-state-approved'));
-    fireEvent.click(screen.getByTestId('right-tab-policy'));
-    fireEvent.click(screen.getByTestId('ask-question-budget'));
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('run-graph')).not.toHaveTextContent(/拖拽|连线/);
   });
 });

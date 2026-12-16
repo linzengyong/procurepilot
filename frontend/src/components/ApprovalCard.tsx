@@ -21,15 +21,24 @@ import {
   reconfirmHint,
 } from '../domain/roles';
 import { cx } from '../lib/cx';
-import type { DemoRole, PolicyCitation, PreviewApproval } from '../types';
+import type {
+  ActionKind,
+  ApprovalView,
+  AuditUiStatus,
+  DemoRole,
+  PolicyCitation,
+} from '../types';
 import { PolicyChip } from './PolicyChip';
 import styles from './ApprovalCard.module.css';
 
 export interface ApprovalCardProps {
-  approval: PreviewApproval;
+  approval: ApprovalView;
   role: DemoRole;
   citations: PolicyCitation[];
   highlightedCitationId?: string | null;
+  auditStatus?: AuditUiStatus;
+  auditCount?: number;
+  actionBusy?: ActionKind | null;
   onApprove: () => void;
   onReject: (reason: string) => void;
   onReconfirm: () => void;
@@ -37,21 +46,55 @@ export interface ApprovalCardProps {
   onCitationClick?: (citationId: string) => void;
 }
 
-function quoteText(approval: PreviewApproval): string {
+function quoteText(approval: ApprovalView): string {
+  const version = approval.quoteVersion !== null ? String(approval.quoteVersion) : '—';
   if (approval.status === 'stale' && approval.newQuoteVersion) {
-    return `quote_version ${approval.quoteVersion} → ${approval.newQuoteVersion}`;
+    return `quote_version ${version} → ${approval.newQuoteVersion}`;
   }
-  return `quote_version ${approval.quoteVersion}`;
+  return `quote_version ${version}`;
 }
 
-function ApprovalSummary({ approval }: { approval: PreviewApproval }) {
+function formatRemaining(seconds: number): string {
+  const bounded = Math.max(0, Math.floor(seconds));
+  const mm = String(Math.floor(bounded / 60)).padStart(2, '0');
+  const ss = String(bounded % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function useCountdown(approval: ApprovalView): { expired: boolean; label: string } {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (approval.status !== 'pending') {
+      return;
+    }
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [approval.status, approval.approvalId, approval.expiresAt]);
+  if (approval.status !== 'pending') {
+    return { expired: false, label: '' };
+  }
+  if (!approval.expiresAt) {
+    return { expired: false, label: '有效期未提供' };
+  }
+  const remaining = approval.expiresAt - nowMs / 1000;
+  if (remaining <= 0) {
+    return { expired: true, label: '已过期，默认拒绝' };
+  }
+  return { expired: false, label: `剩余 ${formatRemaining(remaining)}` };
+}
+
+function ApprovalSummary({ approval }: { approval: ApprovalView }) {
   return (
     <div className={styles.summaryStrip} data-testid="approval-summary">
       <div className={styles.summaryInfo}>
         <div className={styles.itemName}>{approval.productName}</div>
         <div className={styles.itemMeta}>
-          SKU <span className="mono">{approval.sku}</span> · 数量 {approval.qty} ·{' '}
-          {approval.merchantName}（{approval.merchantId}）
+          SKU <span className="mono">{approval.sku}</span> · 数量{' '}
+          {approval.qty !== null ? approval.qty : '—'} · {approval.merchantName}
+          {approval.merchantId && approval.merchantId !== approval.merchantName
+            ? `（${approval.merchantId}）`
+            : ''}
         </div>
       </div>
       <div className={styles.summaryAmount}>
@@ -70,7 +113,7 @@ function ApprovalCitations({
   highlightedCitationId,
   onCitationClick,
 }: {
-  approval: PreviewApproval;
+  approval: ApprovalView;
   citations: PolicyCitation[];
   highlightedCitationId?: string | null;
   onCitationClick?: (citationId: string) => void;
@@ -98,11 +141,56 @@ function ApprovalCitations({
   );
 }
 
+function auditSummary(
+  auditStatus: AuditUiStatus | undefined,
+  auditCount?: number,
+): { pill: string; pillClass: string; badge: string; text: string; ok: boolean } {
+  if (auditStatus === 'valid') {
+    return {
+      pill: '审计校验通过',
+      pillClass: styles.pillSuccess ?? '',
+      badge: '审计校验通过',
+      text: `后端 /api/audit/verify 校验通过${
+        typeof auditCount === 'number' ? ` · 审计链共 ${auditCount} 条记录` : ''
+      } · 仅创建 1 笔订单`,
+      ok: true,
+    };
+  }
+  if (auditStatus === 'invalid') {
+    return {
+      pill: '审计校验未通过',
+      pillClass: styles.pillDanger ?? '',
+      badge: '审计校验未通过',
+      text: '后端 /api/audit/verify 返回审计链异常，请勿据此确认结果',
+      ok: false,
+    };
+  }
+  if (auditStatus === 'unavailable') {
+    return {
+      pill: '审计待校验',
+      pillClass: styles.pillAmber ?? '',
+      badge: '审计待校验',
+      text: '暂未取得后端审计校验结果，请稍后重试或刷新',
+      ok: false,
+    };
+  }
+  return {
+    pill: '审计待校验',
+    pillClass: styles.pillAmber ?? '',
+    badge: '审计待校验',
+    text: '正在等待后端 /api/audit/verify 校验结果',
+    ok: false,
+  };
+}
+
 export function ApprovalCard({
   approval,
   role,
   citations,
   highlightedCitationId = null,
+  auditStatus,
+  auditCount,
+  actionBusy = null,
   onApprove,
   onReject,
   onReconfirm,
@@ -111,6 +199,8 @@ export function ApprovalCard({
 }: ApprovalCardProps) {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [reason, setReason] = useState('');
+  const countdown = useCountdown(approval);
+  const busy = actionBusy !== null;
 
   useEffect(() => {
     setRejectOpen(false);
@@ -118,6 +208,7 @@ export function ApprovalCard({
   }, [approval.approvalId, approval.status, approval.quoteVersion, role]);
 
   if (approval.status === 'approved') {
+    const audit = auditSummary(auditStatus, auditCount);
     return (
       <section
         className={cx(styles.card, styles.approved)}
@@ -135,7 +226,7 @@ export function ApprovalCard({
               <h2 className={styles.title}>订单已创建 · 等待人工付款</h2>
             </div>
           </div>
-          <span className={cx(styles.statusPill, styles.pillSuccess)}>审计校验通过</span>
+          <span className={cx(styles.statusPill, audit.pillClass)}>{audit.pill}</span>
         </header>
 
         <div className={styles.body}>
@@ -145,7 +236,7 @@ export function ApprovalCard({
               <span className={`${styles.orderId} mono`}>{approval.orderId ?? '—'}</span>
               <span className={styles.orderSub}>
                 {approval.productName} · SKU <span className="mono">{approval.sku}</span> · 数量{' '}
-                {approval.qty}
+                {approval.qty !== null ? approval.qty : '—'}
               </span>
             </div>
             <div className={styles.orderAmountCell}>
@@ -171,34 +262,36 @@ export function ApprovalCard({
             <div className={styles.metaCell}>
               <span className={styles.metaLabel}>商户</span>
               <span className={styles.metaValue}>
-                {approval.merchantName}（{approval.merchantId}）
+                {approval.merchantName}
+                {approval.merchantId && approval.merchantId !== approval.merchantName
+                  ? `（${approval.merchantId}）`
+                  : ''}
               </span>
             </div>
             <div className={styles.metaCell}>
               <span className={styles.metaLabel}>审批人（会话）</span>
               <span className={cx(styles.metaValue, 'mono')}>
-                {approval.approvedBy ?? 'demo:manager'}（主管）
+                {approval.approvedBy ?? '—'}
               </span>
             </div>
             <div className={styles.metaCell}>
               <span className={styles.metaLabel}>审批时间</span>
               <span className={cx(styles.metaValue, 'mono')}>
-                {approval.decidedAtLabel ?? '刚刚（预览）'}
+                {approval.decidedAtLabel ?? '—'}
               </span>
             </div>
             <div className={styles.metaCell}>
               <span className={styles.metaLabel}>请求人</span>
-              <span className={cx(styles.metaValue, 'mono')}>{approval.requestedBy}</span>
+              <span className={cx(styles.metaValue, 'mono')}>{approval.requestedBy || '—'}</span>
             </div>
           </div>
 
-          <div className={styles.auditLine}>
+          <div className={styles.auditLine} data-testid="audit-result-line" data-audit-valid={audit.ok ? 'true' : 'false'}>
             <span className={styles.auditBadge}>
-              <CheckCircleFilled aria-hidden="true" /> 审计校验通过
+              {audit.ok ? <CheckCircleFilled aria-hidden="true" /> : <InfoCircleOutlined aria-hidden="true" />}{' '}
+              {audit.badge}
             </span>
-            <span className={styles.auditText}>
-              backend / fixture 双链一致 · 幂等提交 · 仅创建 1 笔订单
-            </span>
+            <span className={styles.auditText}>{audit.text}</span>
           </div>
         </div>
       </section>
@@ -235,10 +328,11 @@ export function ApprovalCard({
             </p>
             <div className={styles.reasonMeta}>
               <span>
-                拒绝人：<span className="mono">{approval.approvedBy ?? 'demo:manager'}</span>（主管）
+                拒绝人：<span className="mono">{approval.approvedBy ?? '—'}</span>
               </span>
               {approval.decidedAtLabel && (
                 <span>
+                  {' '}
                   · 决定时间：<span className="mono">{approval.decidedAtLabel}</span>
                 </span>
               )}
@@ -342,11 +436,11 @@ export function ApprovalCard({
                 <Button
                   type="primary"
                   icon={<ReloadOutlined />}
-                  disabled={!canReconfirm(role, approval.status)}
+                  disabled={!canReconfirm(role, approval.status) || busy}
                   onClick={onReconfirm}
                   data-testid="reconfirm-button"
                 >
-                  重新确认报价
+                  {actionBusy === 'reconfirm' ? '正在重新确认…' : '重新确认报价'}
                 </Button>
               </div>
               {reconfirmHint(role, approval.status) && (
@@ -370,13 +464,11 @@ export function ApprovalCard({
           <div className={styles.metaGrid}>
             <div className={styles.metaCell}>
               <span className={styles.metaLabel}>报价版本</span>
-              <span className={cx(styles.metaValue, 'mono')}>
-                quote_version {approval.quoteVersion} → {approval.newQuoteVersion ?? approval.quoteVersion + 1}
-              </span>
+              <span className={cx(styles.metaValue, 'mono')}>{quoteText(approval)}</span>
             </div>
             <div className={styles.metaCell}>
               <span className={styles.metaLabel}>请求人</span>
-              <span className={cx(styles.metaValue, 'mono')}>{approval.requestedBy}</span>
+              <span className={cx(styles.metaValue, 'mono')}>{approval.requestedBy || '—'}</span>
             </div>
           </div>
           <ApprovalCitations
@@ -395,7 +487,7 @@ export function ApprovalCard({
   const rejectAllowed = canReject(role, approval.status);
 
   const confirmReject = () => {
-    if (!rejectAllowed) {
+    if (!rejectAllowed || busy) {
       return;
     }
     onReject(reason.trim());
@@ -418,7 +510,9 @@ export function ApprovalCard({
             <h2 className={styles.title}>{approval.actionLabel}</h2>
           </div>
         </div>
-        <span className={cx(styles.statusPill, styles.pillAmber)}>待审批</span>
+        <span className={cx(styles.statusPill, styles.pillAmber)}>
+          {countdown.expired ? '已过期' : '待审批'}
+        </span>
       </header>
 
       <div className={styles.body}>
@@ -430,16 +524,16 @@ export function ApprovalCard({
               <Button
                 type="primary"
                 icon={<CheckOutlined />}
-                disabled={!approveAllowed}
+                disabled={!approveAllowed || busy}
                 onClick={onApprove}
                 data-testid="approve-button"
               >
-                批准
+                {actionBusy === 'approve' ? '正在批准…' : '批准'}
               </Button>
               <Button
                 danger
                 icon={<CloseOutlined />}
-                disabled={!rejectAllowed}
+                disabled={!rejectAllowed || busy}
                 onClick={() => setRejectOpen(true)}
                 data-testid="reject-button"
               >
@@ -464,10 +558,19 @@ export function ApprovalCard({
                 maxLength={500}
               />
               <div className={styles.rejectFormActions}>
-                <Button danger onClick={confirmReject} data-testid="confirm-reject">
-                  确认拒绝
+                <Button
+                  danger
+                  onClick={confirmReject}
+                  disabled={busy}
+                  data-testid="confirm-reject"
+                >
+                  {actionBusy === 'reject' ? '正在拒绝…' : '确认拒绝'}
                 </Button>
-                <Button onClick={() => setRejectOpen(false)} data-testid="cancel-reject">
+                <Button
+                  onClick={() => setRejectOpen(false)}
+                  disabled={busy}
+                  data-testid="cancel-reject"
+                >
                   取消
                 </Button>
               </div>
@@ -480,17 +583,19 @@ export function ApprovalCard({
             <span className={styles.metaLabel}>报价版本</span>
             <span className={cx(styles.metaValue, 'mono')}>
               {quoteText(approval)}
-              <span className={styles.versionBadge}>v{approval.quoteVersion}</span>
+              {approval.quoteVersion !== null && (
+                <span className={styles.versionBadge}>v{approval.quoteVersion}</span>
+              )}
             </span>
           </div>
           <div className={styles.metaCell}>
             <span className={styles.metaLabel}>请求人</span>
-            <span className={cx(styles.metaValue, 'mono')}>{approval.requestedBy}</span>
+            <span className={cx(styles.metaValue, 'mono')}>{approval.requestedBy || '—'}</span>
           </div>
           <div className={styles.metaCell}>
             <span className={styles.metaLabel}>有效期至</span>
             <span className={cx(styles.metaValue, 'mono')}>{approval.expiresAtLabel}</span>
-            <span className={styles.metaSub}>{approval.remainingLabel}</span>
+            <span className={styles.metaSub}>{countdown.label}</span>
           </div>
           <div className={styles.metaCell}>
             <span className={styles.metaLabel}>审批人（会话）</span>
@@ -513,24 +618,30 @@ export function ApprovalCard({
           </div>
         </div>
 
-        <div className={styles.sideEffectBox}>
-          <div className={styles.sideEffectHeader}>
-            <span className={styles.metaLabel}>副作用</span>
-            <span className={styles.effectPills}>
-              {approval.sideEffects.map((effect) => (
-                <span key={effect} className={styles.effectPill}>
-                  {effect}
-                </span>
-              ))}
-            </span>
+        {(approval.sideEffects.length > 0 || approval.sideEffectNote) && (
+          <div className={styles.sideEffectBox}>
+            <div className={styles.sideEffectHeader}>
+              <span className={styles.metaLabel}>副作用</span>
+              <span className={styles.effectPills}>
+                {approval.sideEffects.map((effect) => (
+                  <span key={effect} className={styles.effectPill}>
+                    {effect}
+                  </span>
+                ))}
+              </span>
+            </div>
+            {approval.sideEffectNote && (
+              <p className={styles.sideEffectNote}>{approval.sideEffectNote}</p>
+            )}
           </div>
-          <p className={styles.sideEffectNote}>{approval.sideEffectNote}</p>
-        </div>
+        )}
 
-        <div className={styles.expectedBox}>
-          <span className={styles.metaLabel}>预期结果</span>
-          <p className={styles.expectedText}>{approval.expectedResult}</p>
-        </div>
+        {approval.expectedResult && (
+          <div className={styles.expectedBox}>
+            <span className={styles.metaLabel}>预期结果</span>
+            <p className={styles.expectedText}>{approval.expectedResult}</p>
+          </div>
+        )}
 
         <ApprovalCitations
           approval={approval}

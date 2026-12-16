@@ -79,6 +79,7 @@ export const NODE_STATUS_LABELS: Record<NodeStatus, string> = {
   stale: '待确认',
   rejected: '已拒绝',
   expired: '已过期',
+  paused: '已暂停',
 };
 
 export function formatDuration(ms: number | null): string {
@@ -97,11 +98,12 @@ export function resolveGraphNodes(
   extraNodeStatuses?: Partial<Record<GraphNodeId, NodeStatus>>,
 ): ResolvedGraphNode[] {
   const bounded = Math.max(0, Math.min(stepIndex, timeline.length));
+  const replayed = timeline.slice(0, bounded);
   return GRAPH_NODE_ORDER.map((nodeId) => {
     const meta = GRAPH_NODE_META[nodeId];
-    const step = timeline.find((item) => item.nodeId === nodeId);
-    const stepPosition = timeline.findIndex((item) => item.nodeId === nodeId);
-    if (!step || stepPosition === -1 || stepPosition >= bounded) {
+    const nodeSteps = replayed.filter((item) => item.nodeId === nodeId);
+    const step = nodeSteps[nodeSteps.length - 1];
+    if (!step) {
       return {
         ...meta,
         status: extraNodeStatuses?.[nodeId] ?? 'pending',
@@ -110,10 +112,9 @@ export function resolveGraphNodes(
         summary: meta.description,
       };
     }
-    const isLatest = stepPosition === bounded - 1;
     return {
       ...meta,
-      status: isLatest ? step.status : 'done',
+      status: step.status,
       durationMs: step.durationMs,
       toolCall: step.toolCall,
       summary: step.summary,

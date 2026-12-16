@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircleFilled,
   FileSearchOutlined,
@@ -8,9 +8,11 @@ import {
   StopOutlined,
 } from '@ant-design/icons';
 import { Button, Input } from 'antd';
-import { PREVIEW_POLICY_QUESTIONS } from '../preview';
+import { ApiError, queryPolicy } from '../api';
+import { POLICY_QUESTIONS } from '../domain/sampleTasks';
+import { mapPolicyQueryResponse, policyErrorMessage } from '../domain/policy';
 import { cx } from '../lib/cx';
-import type { PolicyAskResult, PolicyCitation } from '../types';
+import type { DemoRole, PolicyAskResult, PolicyCitation } from '../types';
 import styles from './PolicyPanel.module.css';
 
 export type PolicyAskViewState =
@@ -76,7 +78,7 @@ export function PolicyAskAnswer({ state, onRetry }: PolicyAskAnswerProps) {
   if (state.status === 'idle') {
     return (
       <p className={styles.askIdle} data-testid="policy-ask-idle">
-        点击上方示例问题，或输入政策问题查看预览响应（不联网）。
+        点击上方示例问题，或输入政策问题向政策服务提问。
       </p>
     );
   }
@@ -131,7 +133,7 @@ export function PolicyAskAnswer({ state, onRetry }: PolicyAskAnswerProps) {
           <span className={cx(styles.answerBadge, styles.badgeAbstained)}>abstained=true</span>
         </div>
         <p className={styles.answerText}>
-          该问题不在现行采购政策 v1 的语料范围内，或检索最高分低于阈值 0.25。ProcurePilot
+          该问题未检索到满足阈值的现行采购政策依据，或模型判断依据不足。ProcurePilot
           不会在缺乏政策依据时编造答案。
         </p>
         <div className={styles.answerMeta}>
@@ -213,18 +215,20 @@ export function PolicyAskAnswer({ state, onRetry }: PolicyAskAnswerProps) {
 }
 
 export interface PolicyPanelProps {
+  role: DemoRole;
   citations: PolicyCitation[];
   highlightedCitationId: string | null;
-  resolveAnswer: (question: string) => PolicyAskResult;
 }
 
 export function PolicyPanel({
+  role,
   citations,
   highlightedCitationId,
-  resolveAnswer,
 }: PolicyPanelProps) {
   const [question, setQuestion] = useState('');
   const [askState, setAskState] = useState<PolicyAskViewState>({ status: 'idle' });
+  const lastQuestionRef = useRef('');
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
     if (!highlightedCitationId) {
@@ -242,15 +246,37 @@ export function PolicyPanel({
     element?.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
   }, [askState]);
 
-  const ask = (raw: string) => {
+  const ask = async (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) {
       return;
     }
-    // M5a preview answers are resolved locally; loading/error states are
-    // reserved for the M5b policy QA API and rendered by PolicyAskAnswer.
-    setAskState({ status: 'ready', result: resolveAnswer(trimmed) });
+    lastQuestionRef.current = trimmed;
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
+    setAskState({ status: 'loading', question: trimmed });
+    try {
+      const response = await queryPolicy(role, trimmed);
+      if (requestSeqRef.current !== seq) {
+        return;
+      }
+      setAskState({
+        status: 'ready',
+        result: mapPolicyQueryResponse(response, trimmed),
+      });
+    } catch (error) {
+      if (requestSeqRef.current !== seq) {
+        return;
+      }
+      const message =
+        error instanceof ApiError
+          ? policyErrorMessage(error)
+          : '政策问答暂不可用，请稍后重试';
+      setAskState({ status: 'error', question: trimmed, message });
+    }
   };
+
+  const loading = askState.status === 'loading';
 
   return (
     <div className={styles.panel} data-testid="policy-panel">
@@ -293,7 +319,7 @@ export function PolicyPanel({
         <div className={styles.sectionHeader}>
           <div>
             <h3 className={styles.sectionTitle}>问政策</h3>
-            <p className={styles.sectionSub}>预览响应（M5b 接入真实 API）</p>
+            <p className={styles.sectionSub}>实时调用政策问答服务 · 仅引用 active v1</p>
           </div>
         </div>
 
@@ -301,7 +327,9 @@ export function PolicyPanel({
           className={styles.askForm}
           onSubmit={(event) => {
             event.preventDefault();
-            ask(question);
+            if (!loading) {
+              void ask(question);
+            }
           }}
         >
           <Input
@@ -310,28 +338,30 @@ export function PolicyPanel({
             placeholder="输入政策问题…"
             aria-label="政策问题"
             prefix={<SearchOutlined aria-hidden="true" />}
+            disabled={loading}
             data-testid="policy-question-input"
           />
           <Button
             type="primary"
             htmlType="submit"
-            disabled={!question.trim()}
+            disabled={!question.trim() || loading}
             data-testid="policy-ask-submit"
           >
-            提问
+            {loading ? '提问中…' : '提问'}
           </Button>
         </form>
 
         <div className={styles.questionChips}>
-          {PREVIEW_POLICY_QUESTIONS.map((item) => (
+          {POLICY_QUESTIONS.map((item) => (
             <button
               key={item.id}
               type="button"
               className={styles.questionChip}
               onClick={() => {
                 setQuestion(item.question);
-                ask(item.question);
+                void ask(item.question);
               }}
+              disabled={loading}
               data-testid={`ask-question-${item.id}`}
               title={item.hint}
             >
@@ -343,15 +373,13 @@ export function PolicyPanel({
         <PolicyAskAnswer
           state={askState}
           onRetry={() => {
-            if (question.trim()) {
-              ask(question);
+            const retryQuestion = question.trim() || lastQuestionRef.current;
+            if (retryQuestion) {
+              setQuestion(retryQuestion);
+              void ask(retryQuestion);
             }
           }}
         />
-        <p className={styles.previewNote}>
-          <InfoCircleOutlined aria-hidden="true" />
-          预览响应 · 当前不发起网络请求，M5b 接入真实 POST /api/rag/policy/query
-        </p>
       </section>
     </div>
   );

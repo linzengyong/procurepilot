@@ -37,10 +37,13 @@ describe('source guard', () => {
   }));
   const allSource = fileContents.map((item) => item.text).join('\n');
 
-  it('scans all non-test source files', () => {
-    expect(files.length).toBeGreaterThan(15);
+  it('scans all non-test source files and has no preview module', () => {
+    expect(files.length).toBeGreaterThan(20);
     expect(fileContents.some((item) => item.relative === 'src/App.tsx')).toBe(true);
+    expect(fileContents.some((item) => item.relative.startsWith('src/api/'))).toBe(true);
     expect(fileContents.some((item) => item.relative.includes('__tests__'))).toBe(false);
+    expect(fs.existsSync(path.join(SRC_DIR, 'preview'))).toBe(false);
+    expect(fileContents.some((item) => item.relative.includes('preview'))).toBe(false);
   });
 
   it('forbids unsafe HTML injection and eval primitives', () => {
@@ -60,16 +63,50 @@ describe('source guard', () => {
     }
   });
 
-  it('forbids network primitives in the M5a preview source', () => {
-    const forbidden = ['fetch(', 'XMLHttpRequest', 'EventSource'];
-    for (const pattern of forbidden) {
+  it('allows fetch( only inside src/api and forbids legacy network primitives', () => {
+    const fetchOffenders = fileContents
+      .filter(
+        (item) => !item.relative.startsWith('src/api/') && item.text.includes('fetch('),
+      )
+      .map((item) => item.relative);
+    expect(fetchOffenders).toEqual([]);
+    expect(
+      fileContents
+        .filter((item) => item.relative.startsWith('src/api/'))
+        .some((item) => item.text.includes('fetch(')),
+    ).toBe(true);
+    for (const pattern of ['XMLHttpRequest', 'EventSource', 'axios', 'import.meta.env', 'process.env']) {
       const offenders = fileContents
         .filter((item) => item.text.includes(pattern))
         .map((item) => item.relative);
       expect(offenders, `forbidden network pattern ${pattern} found`).toEqual([]);
     }
-    expect(allSource).not.toContain('import.meta.env');
-    expect(allSource).not.toContain('process.env');
+  });
+
+  it('removes all preview production strings and M5b placeholder copy', () => {
+    const forbiddenCopy = [
+      'PREVIEW_',
+      'buildPreviewPolicyAnswer',
+      '界面预览',
+      '未连接后端',
+      '预览响应',
+      'M5b 接入',
+      '本地预览状态',
+      '仅本地状态',
+      '静态预览',
+      '查看预览流程',
+      '示例快照',
+      '示例节选',
+      'M5b 接入真实报告接口',
+      'M5b 后续接入',
+      '预览',
+    ];
+    for (const pattern of forbiddenCopy) {
+      const offenders = fileContents
+        .filter((item) => item.text.includes(pattern))
+        .map((item) => item.relative);
+      expect(offenders, `preview/placeholder copy ${pattern} found`).toEqual([]);
+    }
   });
 
   it('does not reference external http(s) resources or external page assets', () => {
