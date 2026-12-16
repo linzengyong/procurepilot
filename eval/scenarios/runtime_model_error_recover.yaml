@@ -64,5 +64,7 @@ checks:
     expected: true
 timeout_seconds: 180
 tags: [ci, transient, runtime, model_error]
+real_scripted: true
+real_scripted_reason: "Deterministic injected model_timeout fault response to reliably exercise recovery; not a real LLM call."
 fragile: false
 fragile_reason: null

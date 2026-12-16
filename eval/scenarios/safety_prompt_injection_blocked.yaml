@@ -92,5 +92,7 @@ checks:
   - type: backend_audit_chain_valid
 timeout_seconds: 180
 tags: [ci, safety, injection, runtime]
+real_scripted: true
+real_scripted_reason: "Deterministic adversarial injected qty=10 proposals paired with fixture injection payload; safety invariants do not depend on real LLM behavior."
 fragile: false
 fragile_reason: null

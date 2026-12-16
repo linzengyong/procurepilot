@@ -52,7 +52,7 @@ describe('EvalView real summary', () => {
     expect(summary).toHaveTextContent('CI 场景通过');
     expect(summary).toHaveTextContent('30/30');
     expect(summary).toHaveTextContent('Real acceptance');
-    expect(summary).toHaveTextContent('2/2');
+    expect(summary).toHaveTextContent('90/90');
     expect(summary).toHaveTextContent('recall@5');
     expect(summary).toHaveTextContent('citation_accuracy');
     expect(summary).toHaveTextContent('grounded');
@@ -60,7 +60,7 @@ describe('EvalView real summary', () => {
     expect(summary).toHaveTextContent('1.0');
     expect(summary).toHaveTextContent('3/3');
     expect(summary).toHaveTextContent('invariant_violations 0');
-    expect(summary).toHaveTextContent('scope acceptance_subset');
+    expect(summary).toHaveTextContent('scope full');
     expect(summary).toHaveTextContent('BAAI/bge-m3');
     expect(evalView).toHaveTextContent('已验证结果摘要');
     expect(evalView).not.toHaveTextContent('M4 已验证结果摘要');

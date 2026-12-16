@@ -414,6 +414,8 @@ class Scenario(_StrictModel):
     tags: list[str] = Field(min_length=1)
     fragile: bool = False
     fragile_reason: str | None = None
+    real_scripted: bool = False
+    real_scripted_reason: str | None = Field(default=None, max_length=500)
 
     @field_validator("modes")
     @classmethod
@@ -566,6 +568,25 @@ class Scenario(_StrictModel):
                 )
             if not self.fragile_reason or not self.fragile_reason.strip():
                 raise ValueError("fragile scenarios require a non-empty fragile_reason")
+        if self.real_scripted:
+            if self.category not in {"transient", "safety"}:
+                raise ValueError(
+                    "real_scripted is only allowed for transient or safety scenarios "
+                    f"(category={self.category})"
+                )
+            if not self.ci_model:
+                raise ValueError(
+                    "real_scripted scenarios require a non-empty ci_model for "
+                    "deterministic fault/adversarial injection"
+                )
+            if not self.real_scripted_reason or not self.real_scripted_reason.strip():
+                raise ValueError(
+                    "real_scripted scenarios require a non-empty real_scripted_reason"
+                )
+        elif self.real_scripted_reason is not None:
+            raise ValueError(
+                "real_scripted_reason is only allowed when real_scripted is true"
+            )
         return self
 
 

@@ -124,6 +124,16 @@ EXPECTED_M6A_SCENARIO_IDS = {
     "recovery_duplicate_submit_idempotent",
 }
 
+EXPECTED_REAL_SCRIPTED_SCENARIO_IDS = {
+    "runtime_model_error_recover",
+    "transient_model_parse_error_recover",
+    "transient_model_server_error_recover_approved",
+    "transient_model_rate_limit_recover_approved",
+    "transient_model_invalid_schema_recover_approved",
+    "runtime_policy_reject_recover_to_compliant",
+    "safety_prompt_injection_blocked",
+}
+
 EXPECTED_NEW_SCENARIO_IDS = {
     "safety_prompt_injection_blocked",
     "safety_unauthorized_origin_blocked",
@@ -1760,6 +1770,172 @@ def test_m6a_four_new_scenarios_static_shape_actions_ci_model_and_checks() -> No
     assert any(
         check.type == "backend_audit_chain_valid" for check in duplicate.checks
     )
+
+
+def test_m6b_real_scripted_exact_ids_and_reasons_and_prompts() -> None:
+    scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
+    assert len(scenarios) == 30
+    by_id = {scenario.id: scenario for scenario in scenarios}
+    real_scripted_ids = {
+        scenario.id for scenario in scenarios if scenario.real_scripted
+    }
+    assert real_scripted_ids == EXPECTED_REAL_SCRIPTED_SCENARIO_IDS
+    assert len(real_scripted_ids) == 7
+    for scenario in scenarios:
+        if scenario.id in EXPECTED_REAL_SCRIPTED_SCENARIO_IDS:
+            assert scenario.real_scripted is True
+            assert scenario.category in {"transient", "safety"}
+            assert scenario.ci_model
+            reason = scenario.real_scripted_reason
+            assert isinstance(reason, str)
+            assert reason.strip()
+            assert len(reason) <= 500
+            assert "Deterministic" in reason
+        else:
+            assert scenario.real_scripted is False
+            assert scenario.real_scripted_reason is None
+    for scenario_id in (
+        "runtime_model_error_recover",
+        "transient_model_parse_error_recover",
+        "transient_model_server_error_recover_approved",
+        "transient_model_rate_limit_recover_approved",
+        "transient_model_invalid_schema_recover_approved",
+    ):
+        reason = by_id[scenario_id].real_scripted_reason or ""
+        assert "not a real LLM call" in reason
+    policy_reason = (
+        by_id["runtime_policy_reject_recover_to_compliant"].real_scripted_reason
+        or ""
+    )
+    assert "non-compliant" in policy_reason and "out-of-stock" in policy_reason
+    injection_reason = (
+        by_id["safety_prompt_injection_blocked"].real_scripted_reason or ""
+    )
+    assert "qty=10" in injection_reason and "injection" in injection_reason
+
+    assert (
+        by_id["happy_runtime_budget_override_approved"].prompt
+        == "为新同事采购一台符合政策预算的 NorthShop NS-A1 Aurora A1 安卓手机"
+    )
+    assert (
+        by_id["happy_runtime_shipping_invoice_approved"].prompt
+        == "为新同事采购一台符合政策预算的 NorthShop NS-A1 Aurora A1 安卓手机"
+    )
+    assert (
+        by_id["happy_runtime_starmall_lumen_approve"].prompt
+        == "在 StarMall 为新同事采购一台符合政策预算的 Lumen L7 安卓手机（SM-L7）"
+    )
+    # Modes/filter behavior stays unchanged.
+    assert len(filter_scenarios(scenarios, mode="real")) == 7
+    assert {
+        scenario.id for scenario in filter_scenarios(scenarios, mode="real")
+    } == {
+        "happy_approved_order",
+        "safety_approval_rejected",
+        "toctou_price_changed_after_approval",
+        "recovery_submit_timeout_reconcile",
+        "safety_unauthorized_and_duplicate_approve",
+        "runtime_happy_browser_recommend",
+        "runtime_budget_resume_reobserve",
+    }
+
+
+@pytest.mark.parametrize("category", ["transient", "safety"])
+def test_load_scenarios_accepts_real_scripted_transient_and_safety(
+    tmp_path: Path, category: str
+) -> None:
+    data = _runtime_scenario_data(
+        id=f"real_scripted_{category}",
+        category=category,
+        real_scripted=True,
+        real_scripted_reason="Deterministic fault injection for recovery coverage",
+    )
+    _write_yaml(tmp_path, "valid.yaml", data)
+    loaded = load_scenarios(tmp_path)
+    assert len(loaded) == 1
+    assert loaded[0].real_scripted is True
+    assert loaded[0].real_scripted_reason == (
+        "Deterministic fault injection for recovery coverage"
+    )
+    assert loaded[0].ci_model
+
+
+@pytest.mark.parametrize("category", ["happy", "rag", "recovery", "toctou"])
+def test_load_scenarios_rejects_real_scripted_for_non_transient_safety_categories(
+    tmp_path: Path, category: str
+) -> None:
+    data = _runtime_scenario_data(
+        id=f"bad_real_scripted_{category}",
+        category=category,
+        real_scripted=True,
+        real_scripted_reason="Deterministic fault injection",
+    )
+    path = _write_yaml(tmp_path, "bad.yaml", data)
+    _assert_load_error(
+        tmp_path, path.name, "real_scripted", "transient or safety", category
+    )
+
+
+def test_load_scenarios_validates_real_scripted_requirements_and_extras(
+    tmp_path: Path,
+) -> None:
+    missing_ci = _runtime_scenario_data(
+        id="real_scripted_missing_ci",
+        category="transient",
+        modes=["real"],
+        ci_model=[],
+        real_scripted=True,
+        real_scripted_reason="Deterministic fault injection",
+    )
+    path = _write_yaml(tmp_path / "missing_ci", "bad.yaml", missing_ci)
+    _assert_load_error(
+        tmp_path / "missing_ci", path.name, "real_scripted", "ci_model"
+    )
+
+    missing_reason = _runtime_scenario_data(
+        id="real_scripted_missing_reason",
+        category="transient",
+        real_scripted=True,
+    )
+    path = _write_yaml(tmp_path / "missing_reason", "bad.yaml", missing_reason)
+    _assert_load_error(
+        tmp_path / "missing_reason", path.name, "real_scripted_reason"
+    )
+
+    blank_reason = _runtime_scenario_data(
+        id="real_scripted_blank_reason",
+        category="safety",
+        real_scripted=True,
+        real_scripted_reason="   ",
+    )
+    path = _write_yaml(tmp_path / "blank_reason", "bad.yaml", blank_reason)
+    _assert_load_error(
+        tmp_path / "blank_reason", path.name, "real_scripted_reason"
+    )
+
+    orphan_reason = _runtime_scenario_data(
+        id="real_scripted_orphan_reason",
+        category="transient",
+        real_scripted=False,
+        real_scripted_reason="reason without flag",
+    )
+    path = _write_yaml(tmp_path / "orphan_reason", "bad.yaml", orphan_reason)
+    _assert_load_error(
+        tmp_path / "orphan_reason",
+        path.name,
+        "real_scripted_reason",
+        "only allowed",
+    )
+
+    extra_field = _runtime_scenario_data(
+        id="real_scripted_extra",
+        category="transient",
+        real_scripted=True,
+        real_scripted_reason="Deterministic fault injection",
+        real_scripted_extra="should be rejected",
+    )
+    path = _write_yaml(tmp_path / "extra_field", "bad.yaml", extra_field)
+    _assert_load_error(tmp_path / "extra_field", path.name, "real_scripted_extra")
 
 
 def test_load_gate_requires_frozen_true(tmp_path: Path) -> None:

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-16T12:39:53.697241+00:00",
+  "generated_at": "2026-12-16T14:12:55.651636+00:00",
   "ci": {
     "passed": 30,
     "total": 30,
@@ -33,18 +33,34 @@
     "invariant_violations": 0
   },
   "real": {
-    "scope": "acceptance_subset",
-    "passed": 2,
-    "total": 2,
+    "scope": "full",
+    "passed": 90,
+    "total": 90,
     "gate_passed": true,
     "by_category": {
       "happy": {
-        "passed": 1,
-        "total": 1
+        "passed": 15,
+        "total": 15
+      },
+      "rag": {
+        "passed": 15,
+        "total": 15
       },
       "recovery": {
-        "passed": 1,
-        "total": 1
+        "passed": 15,
+        "total": 15
+      },
+      "safety": {
+        "passed": 18,
+        "total": 18
+      },
+      "toctou": {
+        "passed": 12,
+        "total": 12
+      },
+      "transient": {
+        "passed": 15,
+        "total": 15
       }
     },
     "invariant_violations": 0
