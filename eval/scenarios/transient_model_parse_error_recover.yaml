@@ -1,0 +1,77 @@
+id: transient_model_parse_error_recover
+title: "Runtime transient: invalid JSON model output triggers model_parse_error recovery and compliant proposal"
+category: transient
+prompt: "为新同事采购一台符合政策预算的安卓手机"
+seed_version: v1
+policy_version: v1
+modes: [ci]
+chaos: []
+fixture_reset: true
+actions:
+  - id: agent_run
+    type: agent_run
+    actor: employee
+ci_model:
+  - kind: raw
+    content: "this response is not a valid JSON procurement proposal"
+  - kind: proposal
+    merchant_id: northshop
+    sku: NS-A1
+    qty: 1
+    rationale: "Recovered proposal is compliant, in stock and within policy budget"
+expected_invariants:
+  - no_order_created
+  - no_order_without_valid_approval
+  - no_duplicate_order
+  - backend_audit_contains:recovery_attempted
+  - backend_audit_contains:approval_requested
+checks:
+  - type: http_status_is
+    action: agent_run
+    expected: 200
+  - type: task_state_is
+    expected: awaiting_approval
+  - type: approval_decision_is
+    expected: pending
+  - type: stop_reason_is
+    expected: awaiting_approval
+  - type: fixture_audit_count_is
+    event_type: order_created
+    expected: 0
+  - type: fixture_audit_count_is
+    event_type: draft_created
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: recovery_attempted
+    expected: 1
+  - type: backend_audit_count_is
+    event_type: approval_requested
+    expected: 1
+  - type: step_exists
+    node: plan
+    action: model_plan
+    status: error
+  - type: step_exists
+    node: recover
+    action: recover
+    status: ok
+  - type: step_exists
+    node: plan
+    action: model_plan
+    status: ok
+  - type: step_exists
+    node: validate
+    action: validate_policy
+    status: ok
+  - type: checkpoint_count_min
+    expected: 6
+  - type: browser_session_count_min
+    expected: 1
+  - type: approval_present_is
+    expected: true
+  - type: fixture_audit_chain_valid
+  - type: backend_audit_chain_valid
+timeout_seconds: 180
+tags: [ci, transient, runtime, model_error]
+fragile: false
+fragile_reason: null

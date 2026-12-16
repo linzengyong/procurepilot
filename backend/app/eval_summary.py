@@ -17,7 +17,7 @@ MAX_SCAN_DEPTH = 3
 MAX_SCAN_DIRS = 500
 MAX_ROWS = 200
 
-SNAPSHOT_SOURCE_LABEL = "内置示例快照（M4 已验证结果摘要，本地暂无评测报告）"
+SNAPSHOT_SOURCE_LABEL = "内置示例快照（已验证结果摘要，本地暂无评测报告）"
 LOCAL_SOURCE_LABEL = "本地最新评测报告"
 MIXED_SOURCE_LABEL = "混合来源（部分本地评测报告，部分内置示例快照）"
 

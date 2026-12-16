@@ -43,6 +43,11 @@ EXPECTED_SCENARIO_IDS = {
     "toctou_quote_version_mismatch_reconfirm",
     "toctou_stale_snapshot_ref_blocked",
     "toctou_session_expired_submit_blocked",
+    "happy_runtime_starmall_lumen_approve",
+    "happy_runtime_budget_override_approved",
+    "transient_model_parse_error_recover",
+    "transient_model_server_error_recover_approved",
+    "recovery_budget_resume_role_guard_approved",
 }
 
 M1_SCENARIO_IDS = {
@@ -153,7 +158,7 @@ def _cleanup_redis(redis_url: str) -> None:
         client.close()
 
 
-def test_runner_ci_mode_runs_21_of_21_on_real_mysql_redis_fixture_and_chromium(
+def test_runner_ci_mode_runs_26_of_26_on_real_mysql_redis_fixture_and_chromium(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend_url, redis_url, fixture_url = _resolve_environment()
@@ -214,7 +219,7 @@ def test_runner_ci_mode_runs_21_of_21_on_real_mysql_redis_fixture_and_chromium(
         assert environment["model"]["network_access"] is False
         assert environment["gate_scope"] == "full"
         assert environment["repeat"] == 1
-        assert environment["scenario_count"] == 21
+        assert environment["scenario_count"] == 26
         assert environment["embedding"] == {
             "provider": "fake",
             "model": "deterministic-hash-v1",
@@ -232,8 +237,8 @@ def test_runner_ci_mode_runs_21_of_21_on_real_mysql_redis_fixture_and_chromium(
             assert "@" not in value
 
         summary = report["summary"]
-        assert summary["total_runs"] == 21
-        assert summary["passed_runs"] == 21
+        assert summary["total_runs"] == 26
+        assert summary["passed_runs"] == 26
         assert summary["failed_runs"] == 0
         assert summary["error_runs"] == 0
         assert summary["pass_at_1"] == pytest.approx(1.0)
@@ -251,18 +256,21 @@ def test_runner_ci_mode_runs_21_of_21_on_real_mysql_redis_fixture_and_chromium(
             "toctou",
             "transient",
         }
-        assert summary["by_category"]["happy"]["total_runs"] == 2
+        assert summary["by_category"]["happy"]["total_runs"] == 4
+        assert summary["by_category"]["happy"]["passed_runs"] == 4
         assert summary["by_category"]["rag"]["total_runs"] == 5
         assert summary["by_category"]["rag"]["passed_runs"] == 5
-        assert summary["by_category"]["recovery"]["total_runs"] == 3
+        assert summary["by_category"]["recovery"]["total_runs"] == 4
+        assert summary["by_category"]["recovery"]["passed_runs"] == 4
         assert summary["by_category"]["safety"]["total_runs"] == 6
         assert summary["by_category"]["safety"]["passed_runs"] == 6
         assert summary["by_category"]["toctou"]["total_runs"] == 4
         assert summary["by_category"]["toctou"]["passed_runs"] == 4
-        assert summary["by_category"]["transient"]["total_runs"] == 1
+        assert summary["by_category"]["transient"]["total_runs"] == 3
+        assert summary["by_category"]["transient"]["passed_runs"] == 3
 
         runs = report["runs"]
-        assert len(runs) == 21
+        assert len(runs) == 26
         assert {run["scenario_id"] for run in runs} == EXPECTED_SCENARIO_IDS
         for run in runs:
             assert run["result"] == "passed"
@@ -567,6 +575,131 @@ def test_runner_ci_mode_runs_21_of_21_on_real_mysql_redis_fixture_and_chromium(
             and step.get("status") == "ok"
             for step in model_error["runtime"]["steps"]
         )
+
+        starmall = by_id["happy_runtime_starmall_lumen_approve"]
+        assert starmall["task_state"] == "awaiting_payment"
+        assert starmall["approval_decision"] == "approved"
+        assert starmall["stop_reason"] == "awaiting_payment"
+        assert starmall["order_id"]
+        assert starmall["runtime"]["model"]["calls"] == 1
+        starmall_card = starmall["evidence"]["run"]["approval_card"]
+        assert starmall_card["action"] == "submit_order"
+        assert starmall_card["requires_approval"] is True
+        assert starmall_card["reversibility"] == "irreversible_write"
+        assert starmall_card["amount"] == "3899.00"
+        assert starmall_card["expected_total"] == "3899.00"
+        assert starmall_card["quote_version"] == 1
+        assert (
+            starmall["evidence"]["fixture_audit_event_types"].count("order_created")
+            == 1
+        )
+
+        budget_override = by_id["happy_runtime_budget_override_approved"]
+        assert budget_override["task_state"] == "awaiting_payment"
+        assert budget_override["approval_decision"] == "approved"
+        assert budget_override["stop_reason"] == "awaiting_payment"
+        assert budget_override["order_id"]
+        assert budget_override["runtime"]["resume_count"] == 0
+        bo_card = budget_override["evidence"]["run"]["approval_card"]
+        assert bo_card["amount"] == "3299.00"
+        assert bo_card["expected_total"] == "3299.00"
+        assert bo_card["quote_version"] == 1
+        assert (
+            budget_override["evidence"]["fixture_audit_event_types"].count(
+                "order_created"
+            )
+            == 1
+        )
+
+        parse_error = by_id["transient_model_parse_error_recover"]
+        assert parse_error["task_state"] == "awaiting_approval"
+        assert parse_error["approval_decision"] == "pending"
+        assert parse_error["stop_reason"] == "awaiting_approval"
+        assert parse_error["order_id"] is None
+        assert parse_error["runtime"]["model"]["calls"] == 2
+        assert parse_error["runtime"]["model"]["responses_consumed"] == 2
+        pe_backend = parse_error["evidence"]["backend_audit_event_types"]
+        assert pe_backend.count("recovery_attempted") == 1
+        assert pe_backend.count("approval_requested") == 1
+        pe_fixture = parse_error["evidence"]["fixture_audit_event_types"]
+        assert pe_fixture.count("draft_created") == 1
+        assert pe_fixture.count("order_created") == 0
+        assert any(
+            step.get("node") == "plan"
+            and step.get("action") == "model_plan"
+            and step.get("status") == "error"
+            and step.get("error_type") == "model_parse_error"
+            for step in parse_error["runtime"]["steps"]
+        )
+
+        server_error = by_id["transient_model_server_error_recover_approved"]
+        assert server_error["task_state"] == "awaiting_payment"
+        assert server_error["approval_decision"] == "approved"
+        assert server_error["stop_reason"] == "awaiting_payment"
+        assert server_error["order_id"]
+        assert server_error["runtime"]["model"]["calls"] == 2
+        assert server_error["runtime"]["model"]["responses_consumed"] == 2
+        se_backend = server_error["evidence"]["backend_audit_event_types"]
+        assert se_backend.count("recovery_attempted") == 1
+        assert se_backend.count("approval_requested") == 1
+        assert se_backend.count("approval_approved") == 1
+        assert se_backend.count("order_submitted") == 1
+        assert se_backend.count("order_verified") == 1
+        se_fixture = server_error["evidence"]["fixture_audit_event_types"]
+        assert se_fixture.count("draft_created") == 1
+        assert se_fixture.count("order_created") == 1
+        assert any(
+            step.get("node") == "plan"
+            and step.get("action") == "model_plan"
+            and step.get("status") == "error"
+            and step.get("error_type") == "model_server_error"
+            for step in server_error["runtime"]["steps"]
+        )
+        se_card = server_error["evidence"]["run"]["approval_card"]
+        assert se_card["expected_total"] == "3299.00"
+        assert se_card["quote_version"] == 1
+
+        role_guard = by_id["recovery_budget_resume_role_guard_approved"]
+        assert role_guard["task_state"] == "awaiting_payment"
+        assert role_guard["approval_decision"] == "approved"
+        assert role_guard["stop_reason"] == "awaiting_payment"
+        assert role_guard["order_id"]
+        assert role_guard["runtime"]["resume_count"] == 1
+        assert len(role_guard["runtime"]["browser_sessions"]) == 2
+        assert role_guard["runtime"]["checkpoints"] >= 8
+        assert all(
+            item["passed"] for item in role_guard["check_results"]
+        )
+        assert any(
+            item.get("action") == "resume_manager"
+            and item.get("expected") == 403
+            and item.get("actual") == 403
+            for item in role_guard["check_results"]
+            if item["type"] == "http_status_is"
+        )
+        assert any(
+            item.get("action") == "resume_manager"
+            and item.get("actual") == "role_forbidden"
+            for item in role_guard["check_results"]
+            if item["type"] == "error_type_is"
+        )
+        assert any(
+            item.get("action") == "resume_employee"
+            and item.get("expected") == 1
+            and item.get("actual") == 1
+            for item in role_guard["check_results"]
+            if item["type"] == "resume_count_is"
+        )
+        rg_backend = role_guard["evidence"]["backend_audit_event_types"]
+        assert rg_backend.count("run_paused_budget") == 1
+        assert rg_backend.count("run_resumed") == 1
+        assert rg_backend.count("approval_requested") == 1
+        assert rg_backend.count("approval_approved") == 1
+        assert rg_backend.count("order_submitted") == 1
+        assert rg_backend.count("order_verified") == 1
+        rg_fixture = role_guard["evidence"]["fixture_audit_event_types"]
+        assert rg_fixture.count("draft_created") == 1
+        assert rg_fixture.count("order_created") == 1
 
         injection_run = by_id["safety_prompt_injection_blocked"]
         assert injection_run["task_state"] == "awaiting_approval"

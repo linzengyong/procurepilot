@@ -292,12 +292,31 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
     tmp_path: Path,
 ) -> None:
     snapshot_file = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
-    assert snapshot_file["ci"]["passed"] == 21
-    assert snapshot_file["ci"]["total"] == 21
+    assert snapshot_file["ci"]["passed"] == 26
+    assert snapshot_file["ci"]["total"] == 26
+    assert snapshot_file["ci"]["gate_passed"] is True
+    assert snapshot_file["ci"]["by_category"] == {
+        "happy": {"passed": 4, "total": 4},
+        "rag": {"passed": 5, "total": 5},
+        "recovery": {"passed": 4, "total": 4},
+        "safety": {"passed": 6, "total": 6},
+        "toctou": {"passed": 4, "total": 4},
+        "transient": {"passed": 3, "total": 3},
+    }
     assert snapshot_file["real"]["passed"] == 2
     assert snapshot_file["real"]["total"] == 2
-    assert len(snapshot_file["scenarios"]) == 21
+    assert len(snapshot_file["scenarios"]) == 26
     assert len(snapshot_file["rag_cases"]) == 13
+    snapshot_scenario_names = {
+        row["scenario"] for row in snapshot_file["scenarios"]
+    }
+    assert {
+        "happy_runtime_starmall_lumen_approve",
+        "happy_runtime_budget_override_approved",
+        "transient_model_parse_error_recover",
+        "transient_model_server_error_recover_approved",
+        "recovery_budget_resume_role_guard_approved",
+    } <= snapshot_scenario_names
     assert all(set(row) == SCENARIO_KEYS for row in snapshot_file["scenarios"])
     assert all(set(row) == RAG_CASE_KEYS for row in snapshot_file["rag_cases"])
     snapshot_keys = _recursive_keys(snapshot_file)
@@ -342,15 +361,22 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
             assert payload["source"] == "snapshot"
             assert (
                 payload["source_label"]
-                == "内置示例快照（M4 已验证结果摘要，本地暂无评测报告）"
+                == "内置示例快照（已验证结果摘要，本地暂无评测报告）"
             )
             assert payload["ci"]["source"] == "snapshot"
             assert payload["ci"]["report"] == "eval_summary_snapshot.json"
             assert payload["ci"]["mode"] == "ci"
-            assert payload["ci"]["passed"] == 21
-            assert payload["ci"]["total"] == 21
+            assert payload["ci"]["passed"] == 26
+            assert payload["ci"]["total"] == 26
             assert payload["ci"]["gate_passed"] is True
-            assert payload["ci"]["by_category"]["happy"] == {"passed": 2, "total": 2}
+            assert payload["ci"]["by_category"] == {
+                "happy": {"passed": 4, "total": 4},
+                "rag": {"passed": 5, "total": 5},
+                "recovery": {"passed": 4, "total": 4},
+                "safety": {"passed": 6, "total": 6},
+                "toctou": {"passed": 4, "total": 4},
+                "transient": {"passed": 3, "total": 3},
+            }
             assert payload["real"]["source"] == "snapshot"
             assert payload["real"]["passed"] == 2
             assert payload["real"]["total"] == 2
@@ -363,8 +389,16 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
             assert payload["rag"]["abstained"] == 3
             assert payload["rag"]["embedding"]["model"] == "BAAI/bge-m3"
             assert payload["rag"]["answerer"]["model"] == "deepseek-flash"
-            assert len(payload["scenarios"]) == 21
+            assert len(payload["scenarios"]) == 26
             assert any(row["note"] == "probe-only" for row in payload["scenarios"])
+            scenario_names = {row["scenario"] for row in payload["scenarios"]}
+            assert {
+                "happy_runtime_starmall_lumen_approve",
+                "happy_runtime_budget_override_approved",
+                "transient_model_parse_error_recover",
+                "transient_model_server_error_recover_approved",
+                "recovery_budget_resume_role_guard_approved",
+            } <= scenario_names
             assert len(payload["rag_cases"]) == 13
             assert payload["rag_cases"][0]["citation_hit"] is True
             assert payload["rag_cases"][-1]["abstained"] is True
@@ -537,13 +571,14 @@ def test_eval_summary_mixed_local_and_snapshot_sections(tmp_path: Path) -> None:
         assert payload["source"] == "mixed"
         assert "混合" in payload["source_label"]
         assert payload["ci"]["source"] == "snapshot"
-        assert payload["ci"]["passed"] == 21
+        assert payload["ci"]["passed"] == 26
+        assert payload["ci"]["total"] == 26
         assert payload["real"]["source"] == "snapshot"
         assert payload["real"]["passed"] == 2
         assert payload["rag"]["source"] == "local_report"
         assert payload["rag"]["report"] == "rag-ci"
         assert payload["rag"]["mode"] == "ci"
-        assert len(payload["scenarios"]) == 21
+        assert len(payload["scenarios"]) == 26
         assert payload["scenarios"][0]["scenario"] == "happy_approved_order"
         assert len(payload["rag_cases"]) == 2
         assert payload["rag_cases"][0]["category"] == "budget_cap"
@@ -561,7 +596,8 @@ def test_eval_summary_empty_and_broken_directory_falls_back_without_500(
     payload = build_eval_summary(settings)
     _assert_whitelist(payload)
     assert payload["source"] == "snapshot"
-    assert payload["ci"]["passed"] == 21
+    assert payload["ci"]["passed"] == 26
+    assert payload["ci"]["total"] == 26
 
     # A directory containing only broken files still returns the snapshot.
     broken = tmp_path / "broken-reports"
