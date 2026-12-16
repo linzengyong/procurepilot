@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Harden dependency downloads against transient mirror/network hiccups on runners.
+  UV_HTTP_TIMEOUT: "120"
+  UV_HTTP_RETRIES: "5"
+
 jobs:
   lint-type-unit:
     runs-on: ubuntu-latest
