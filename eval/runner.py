@@ -1346,6 +1346,7 @@ def run_ci_evaluation(
         fixture_db_kind = "sqlite_isolated_temp"
         fixture_display = "sqlite:///<isolated-temp>/fixture.db"
 
+    temp_chroma_dir = tempfile.mkdtemp(prefix="procurepilot-eval-chroma-")
     approval_secret = _generate_token()
     admin_token = _generate_token()
     sensitive_values = [approval_secret, admin_token, *sensitive_values]
@@ -1436,6 +1437,13 @@ def run_ci_evaluation(
                 # Provider is always injected explicitly; never let the factory
                 # construct a real DeepSeek client from a local .env key.
                 deepseek_api_key="",
+                # M4a embedding/Chroma isolation: CI/Real eval never fetch remote
+                # embeddings or write to the repository data/chroma directory.
+                embedding_provider="fake",
+                siliconflow_api_key="",
+                dashscope_api_key="",
+                chroma_mode="persistent",
+                chroma_persist_dir=temp_chroma_dir,
                 deepseek_model=(
                     real_settings.deepseek_model
                     if real_settings is not None
@@ -1527,6 +1535,8 @@ def run_ci_evaluation(
             redis_client.close()
         if temp_fixture_dir is not None:
             shutil.rmtree(temp_fixture_dir, ignore_errors=True)
+        if temp_chroma_dir:
+            shutil.rmtree(temp_chroma_dir, ignore_errors=True)
 
     # Connection URLs/passwords are scrubbed from error messages only; scrubbing
     # them from the whole report would corrupt sanitized URLs whose database names

@@ -50,6 +50,25 @@ class Settings(BaseSettings):
     deepseek_input_price_cny_per_million: float = Field(default=0.0, ge=0)
     deepseek_output_price_cny_per_million: float = Field(default=0.0, ge=0)
 
+    # Embedding (M4a). Code default is offline fake; .env.example uses siliconflow.
+    # API keys are held in memory only and never serialized/logged/reported.
+    embedding_provider: Literal["siliconflow", "dashscope", "fake"] = "fake"
+    siliconflow_api_key: str = Field(default="", repr=False)
+    siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
+    siliconflow_embedding_model: str = "BAAI/bge-m3"
+    dashscope_api_key: str = Field(default="", repr=False)
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    dashscope_embedding_model: str = "text-embedding-v4"
+    embedding_timeout_seconds: float = Field(default=30.0, gt=0)
+    embedding_cache_max_entries: int = Field(default=4096, ge=0)
+
+    # Chroma (M4a). PersistentClient is the offline/local default; http targets
+    # the compose `chroma` service (profile m4).
+    chroma_mode: Literal["persistent", "http"] = "persistent"
+    chroma_host: str = "localhost"
+    chroma_port: int = Field(default=8001, ge=1, le=65535)
+    chroma_persist_dir: str = "./data/chroma"
+
     max_steps: int = Field(default=30, ge=1)
     max_tokens_per_run: int = Field(default=80000, ge=1)
     max_seconds_per_run: int = Field(default=300, ge=1)
