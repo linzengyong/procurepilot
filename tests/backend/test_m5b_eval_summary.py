@@ -305,8 +305,19 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
         "toctou": {"passed": 4, "total": 4},
         "transient": {"passed": 5, "total": 5},
     }
-    assert snapshot_file["real"]["passed"] == 2
-    assert snapshot_file["real"]["total"] == 2
+    assert snapshot_file["real"]["passed"] == 90
+    assert snapshot_file["real"]["total"] == 90
+    assert snapshot_file["real"]["scope"] == "full"
+    assert snapshot_file["real"]["gate_passed"] is True
+    assert snapshot_file["real"]["invariant_violations"] == 0
+    assert snapshot_file["real"]["by_category"] == {
+        "happy": {"passed": 15, "total": 15},
+        "rag": {"passed": 15, "total": 15},
+        "recovery": {"passed": 15, "total": 15},
+        "safety": {"passed": 18, "total": 18},
+        "toctou": {"passed": 12, "total": 12},
+        "transient": {"passed": 15, "total": 15},
+    }
     assert snapshot_file["rag"]["mode"] == "real"
     assert snapshot_file["rag"]["n_answerable"] == 10
     assert len(snapshot_file["scenarios"]) == 30
@@ -386,9 +397,18 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
                 "transient": {"passed": 5, "total": 5},
             }
             assert payload["real"]["source"] == "snapshot"
-            assert payload["real"]["passed"] == 2
-            assert payload["real"]["total"] == 2
-            assert payload["real"]["scope"] == "acceptance_subset"
+            assert payload["real"]["passed"] == 90
+            assert payload["real"]["total"] == 90
+            assert payload["real"]["scope"] == "full"
+            assert payload["real"]["gate_passed"] is True
+            assert payload["real"]["by_category"] == {
+                "happy": {"passed": 15, "total": 15},
+                "rag": {"passed": 15, "total": 15},
+                "recovery": {"passed": 15, "total": 15},
+                "safety": {"passed": 18, "total": 18},
+                "toctou": {"passed": 12, "total": 12},
+                "transient": {"passed": 15, "total": 15},
+            }
             assert payload["rag"]["source"] == "snapshot"
             assert payload["rag"]["mode"] == "real"
             assert payload["rag"]["recall_at_5"] == 1.0
@@ -586,7 +606,9 @@ def test_eval_summary_mixed_local_and_snapshot_sections(tmp_path: Path) -> None:
         assert payload["ci"]["passed"] == 30
         assert payload["ci"]["total"] == 30
         assert payload["real"]["source"] == "snapshot"
-        assert payload["real"]["passed"] == 2
+        assert payload["real"]["passed"] == 90
+        assert payload["real"]["total"] == 90
+        assert payload["real"]["scope"] == "full"
         assert payload["rag"]["source"] == "local_report"
         assert payload["rag"]["report"] == "rag-ci"
         assert payload["rag"]["mode"] == "ci"

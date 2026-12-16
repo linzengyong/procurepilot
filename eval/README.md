@@ -2,13 +2,13 @@
 
 M4b2 在 M3b 安全/TOCTOU 评测之上补齐 **RAG QA 基线评测** 与 **5 条 RAG 场景**；M5c 新增 **5 条运行/恢复/模型瞬时错误场景**；M6a 再新增 **4 条场景**达到合同 **30 条**，并将主报告 `metrics` 升级为 `schema_version: "1.1"` 的诚实聚合（可选 `--rag-report` 链接 RAG 报告指标）；**M6b 实现完整 Real Gate**（`real.implemented: true`、`--real-scope full` 30 条 × k≥3 协议判定、`real_scripted` 7 条确定性故障/攻击注入、runner `_RealProviderSlot` 与预算元数据/超限 metrics；冻结阈值数字未改）：
 
-- M6b Real Gate 分两种 scope：`--real-scope acceptance`（默认，兼容 M5c/M2b acceptance subset，`scope=acceptance_subset`、`protocol_full_gate_enforced=false`）与 `--real-scope full`（完整 30 条协议，`scope=full`、`protocol_full_gate_enforced=true`）。完整 Real Gate 与 RAG Real 由主 Agent 人工执行（需真实 key/外网；本实现子 agent 不读取 `.env`、不运行 Real，不伪造结果）。
+- M6b Real Gate 分两种 scope：`--real-scope acceptance`（默认，兼容 M5c/M2b acceptance subset，`scope=acceptance_subset`、`protocol_full_gate_enforced=false`）与 `--real-scope full`（完整 30 条协议，`scope=full`、`protocol_full_gate_enforced=true`）。主 Agent 已人工执行 RAG Real（exit 0）与完整 Real Gate（30 条 ×3 = **90/90**、`gate passed`、exit 0；摘要 `docs/eval/m6b-real-summary.md`、`docs/eval/m6b-rag-real-summary.md`）；实现子 agent 全程未读取 `.env`/未运行 Real、未伪造结果。人类签字与 GitHub Actions 远程实跑为外部待办（见 `docs/eval/m6b-mvp-gate-signoff.md`）。
 - 冻结阈值保持 `eval/gate.yaml` `frozen: true` 不变（仅 `real.implemented` 改为 `true` 并更新 notes/注释；所有阈值数字零改动）。
 
 - 当前共 **30 条场景**（M1 5 + M2b Runtime 5 + M3b 6 + M4b2 RAG 5 + M5c 5 + M6a 4），类别分布 **happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5**；M6a 未修改既有 26 条场景 YAML/断言。
 - RAG QA 基线数据集 `eval/rag/qa_dataset_v1.json`：**10 条可回答 QA（覆盖全部 10 条 active v1 政策）+ 3 条无依据（out_of_scope）**；评测器 `eval/rag_eval.py` + CLI `python -m eval.run_rag_eval --mode ci|real`。
-- CI 集成（真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 headless Chromium + scripted provider + hash embedding + 临时 Chroma，无外网/无真实 key）**30/30**；M6a 步骤 1 未重跑 Real acceptance（既有 Real 2/2 已验证数据保留在快照）；RAG 基线 CI（离线 answerer + hash embedding）按冻结阈值 `eval/gate.yaml` 的 `real.rag` 达标，并可通过 `--rag-report` 链接进主报告 `metrics`（未提供时 RAG 指标为 `null (未采集)`）。
-- `eval/gate.yaml` 保持 M2 冻结（`frozen: true`，阈值未改）；M6b 仅设 `real.implemented: true`。快照 `backend/app/eval_summary_snapshot.json` 仍为 CI 30/30 + Real 2/2 + RAG 13 题（来源标签通用脱敏：“内置示例快照（已验证结果摘要，本地暂无评测报告）”）；M6b 实现阶段未改快照，主 Agent 真实运行后刷新。主报告 `metrics` 由 per-run 证据诚实聚合（schema 1.1，向后兼容读取旧 1.0 报告），成本未知保持 `null`，`not_collected` 只列空值指标键。
+- CI 集成（真实 MySQL 8.4 + Redis 7 + 独立 fixture MySQL + 真实 headless Chromium + scripted provider + hash embedding + 临时 Chroma，无外网/无真实 key）**30/30**；完整 Real Gate（真实 DeepSeek `deepseek-flash` + BGE-M3 + Chromium + fixture/MySQL/Redis，人工执行）**90/90、gate passed**（`docs/eval/m6b-real-summary.md`）；RAG 基线 CI（离线 answerer + hash embedding）与 RAG Real（13/13、四项 1.0、3/3 拒答）均按冻结阈值 `eval/gate.yaml` 的 `real.rag` 达标，并通过 `--rag-report` 链接进主报告 `metrics`（未提供时 RAG 指标为 `null (未采集)`）。
+- `eval/gate.yaml` 保持 M2 冻结（`frozen: true`，所有阈值数字未改）；M6b 仅设 `real.implemented: true` 并更新 notes/注释。快照 `backend/app/eval_summary_snapshot.json` 已由主 Agent 刷新为 CI 30/30 + Real 90/90（`scope=full`、六类 by_category）+ RAG Real 13 题（真实 1.0/1.0/1.0/1.0、3 拒答、`BAAI/bge-m3` 1024、`deepseek-flash`）；来源标签仍为通用脱敏：“内置示例快照（已验证结果摘要，本地暂无评测报告）”。主报告 `metrics` 由 per-run 证据诚实聚合（schema 1.1，向后兼容读取旧 1.0 报告），成本未知保持 `null`，`not_collected` 只列空值指标键。
 
 相关：`docs/design/rag.md`、`docs/design/eval-protocol.md`、`docs/design/security-contract.md`、`docs/mvp-contract.md` §9/§11、`docs/eval/m4-{ci,real}-summary.md`、`docs/eval/m4-rag-{ci,real}-summary.md`、`docs/eval/m5-ci-summary.md`、`docs/eval/m6-ci-summary.md`、`docs/handoff/M4b2.md`、`docs/handoff/M4b1.md`、`docs/handoff/M5c.md`、`docs/handoff/M6a.md`、`docs/handoff/M6b.md`。
 
@@ -314,12 +314,12 @@ uv run python -m eval.run_rag_eval --mode ci|real [--report-dir PATH] [--dataset
 
 ## 限制
 
-- 当前 **30 条场景**（合同分布 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5；`filter_scenarios(mode=real)` 仍 7 条）；RAG QA 基线是 10+3 的独立评测，不等同于完整 30 条协议 gate。M6b 完整 Real Gate 代码/测试/文档已就绪；真实 RAG Real 与完整 Real Gate 由上机主 Agent 人工执行（不读取/打印 `.env`、不伪造结果），其结果、摘要/签字/snapshot 由主 Agent 后续填写。
+- 当前 **30 条场景**（合同分布 happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5；`filter_scenarios(mode=real)` 仍 7 条）；RAG QA 基线是 10+3 的独立评测，不等同于完整 30 条协议 gate。M6b 完整 Real Gate 已实现并人工实测通过：RAG Real exit 0，完整 Real Gate 90/90、gate passed、exit 0（`data/eval-reports/m6b-real`、`m6b-rag-real`，gitignored）；摘要/签字文档/snapshot/前端 fixtures 已更新。**人类验收签字栏空白待项目所有者签字；GitHub Actions 远程实跑待用户配置 remote/gh 后补**（合同 §12 外部待办，未伪造）。
 - Probe-only RAG 场景仅验证政策 QA API 的回答/拒答/引用与安全属性，不创建 run/订单、不产生 runtime/tokens/tool_calls 指标（保持 `null`）；`rag_runtime_policy_citations` 为 runtime 场景采集真实 tokens/tool_calls。
 - 离线回答器 `OfflineExtractiveModelProvider` 为确定性词法匹配测试替身，不代表真实 LLM 能力；仅用于 `run_rag_eval --mode ci`，不进入 backend 生产路径。hash embedding 仅测试/CI 用；Real 基线才使用真实 BGE-M3 + 真实 DeepSeek。
 - RAG `--mode real` 与 `run_eval --mode real` 仅人工执行（需外网与 `.env` 真实 key），不进 CI；CI 不读取/不调用真实 key。`RAG_MIN_SCORE=0.25` 保持默认（Real 基线与 CI 均达标，未需改默认值）。
-- Docker backend/fixture 镜像仍未安装 Chromium binary；容器内 `/api/agent/runs` 浏览器 observe 仍受此限制（本地/CI 集成测试运行真实 Chromium；probe 使用宿主/CI Chromium + 本地 `127.0.0.1` 临时服务器）。
-- 无 rerank/混合检索；检索为 cosine 向量 top-k；无多供应商企业网关/流式输出/工具调用网关重写；商品 RAG 仅供参考不含权威价格/库存；CI 30 条/指标聚合/RAG 链接已完成；M6b 已实现并测试完整 Real Gate（30 条 Real×3、pass@1/pass^3、Hero 3/3、安全 6×3、RAG Real 阈值、预算超限 0）；真实执行/人工验收签字/摘要由主 Agent 完成，本实现阶段未创建/调整 Real 摘要或签字。
+- Docker 镜像策略（M6a 起）：backend 镜像内置 Playwright Chromium（非 root `appuser`、`/ms-playwright`，容器内 runtime browser observe 已冒烟验证）；fixture 是纯 HTTP 服务不启动浏览器、不装 Chromium；eval 的 browser probes/CI 集成在宿主或 CI runner 使用真实 Chromium。
+- 无 rerank/混合检索；检索为 cosine 向量 top-k；无多供应商企业网关/流式输出/工具调用网关重写；商品 RAG 仅供参考不含权威价格/库存；CI 30 条/指标聚合/RAG 链接已完成；M6b 完整 Real Gate 已实现并实测通过（30 条 Real×3、pass@1/pass^3、Hero 3/3、安全 6×3、RAG Real 阈值、预算超限 0、90/90、gate passed）；真实摘要/签字文档/snapshot/前端同步已完成，待项目所有者签字与 Actions 远程实跑。
 
 ## 测试
 
@@ -328,9 +328,9 @@ uv run ruff check backend/ fixture/ eval/ tests/ scripts/
 uv run mypy backend/ fixture/ eval/ tests/
 uv run pytest -m "not mysql" -q          # 含 tests/eval 单测 + RAG CI 离线评测 + 真实 Chromium browser probe（无 MySQL/真实 key）
 TEST_DATABASE_URL=... TEST_FIXTURE_DATABASE_URL=... TEST_REDIS_URL=... uv run pytest -m mysql -q
-uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m6a-rag-ci
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m6a-ci --rag-report data/eval-reports/m6a-rag-ci/report.json
-uv run python scripts/check_frontend_e2e.py   # M6a 无 key 真实浏览器端到端验收（临时 SQLite/Chroma + 本地 fixture + Chromium）
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m6b-rag-ci
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m6b-ci --rag-report data/eval-reports/m6b-rag-ci/report.json
+uv run python scripts/check_frontend_e2e.py   # 无 key 真实浏览器端到端验收（临时 SQLite/Chroma + 本地 fixture + Chromium）
 ```
 
 - M6b 新增/更新：

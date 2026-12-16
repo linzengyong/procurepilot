@@ -1,7 +1,7 @@
-# M6b Handoff — 完整 Real Gate + MVP Gate（实现/测试/文档草案）
+# M6b Handoff — 完整 Real Gate + MVP Gate（实现 + 真实验收）
 
-- 分支：`feat/m6b-real-gate`（未切分支、未改 `main`、未推送、未建 remote）
-- 状态：实现/测试/文档草案完成；真实 RAG Real 与完整 Real Gate 人工执行、摘要/签字/snapshot/前端同步由主 Agent 后续完成（见 §5/§6「主 Agent 待填」）
+- 分支：`feat/m6b-real-gate`（未推送、未建 remote；主 Agent 将合并到 `main`）
+- 状态：实现/测试/文档完成；主 Agent 已人工执行 **RAG Real（exit 0）** 与 **完整 Real Gate（30 场景 ×3 = 90/90、gate passed、exit 0）**，已刷新 snapshot/前端 fixtures/测试、写摘要/签字文档（见 §5/§6/§8）。人类签字与 GitHub Actions 远程实跑为外部待办（未代签、未伪造）。
 - 硬约束：未读取/打印 `.env`、未使用真实 key、未运行 Real/RAG Real；无新增 Python/npm 依赖；未改 `docs/project-state.md`/`README.md`/`AGENTS.md`/`docs/mvp-contract.md`/`docs/design/*`/`docs/adr/*`/backend runtime/business/fixture/前端/snapshot；未触碰 n8n。
 
 ## 1. 实现
@@ -50,20 +50,25 @@
 - 未运行 Real/RAG Real、未读取/打印 `.env`、未使用真实 key：`data/eval-reports/m6b-*` 真实结果、脱敏摘要、人类签字、snapshot/前端 fixtures 同步留待主 Agent（§5/§6）。
 - `--real-scope full` 不检查 `gate.real.implemented` 预检（预检只查 CLI/场景/RAG 输入；full gate 判定内显式检查 `implemented=true`，若为 false 会写报告并 gate failed）；当前 `gate.yaml` 已为 true。
 - 预算提取只使用 runtime 响应体白名单 `budget`；旧报告无 budget 时 `budget_observed_runs=0`（full gate 因此失败，符合不伪造观测）；`cost_cny` 保持 null。
-- 真实 Real 首轮（主 Agent）暴露并修复预算指标口径 bug：2 条 resume 场景（各 3 次）累计 `usage.total_tokens` 跨预算窗口超过 limits，被旧逻辑误计为 `max_tokens_per_run_exceeded=6`；现已改为优先按 `window_usage`（无/空则回退 `usage`）与 limits 比较（backend/ADR 0003 每预算窗口限额语义未改、gate 冻结阈值未改），并补充 resume 累计超限但窗口正常、窗口超限、无/空 window_usage 回退与 30×3 full 基线场景单测。主 Agent 将重跑完整 Real Gate 并填写 §5/§6。
+- 真实 Real 首轮（主 Agent）暴露并修复预算指标口径 bug：2 条 resume 场景（各 3 次）累计 `usage.total_tokens` 跨预算窗口超过 limits，被旧逻辑误计为 `max_tokens_per_run_exceeded=6`；现已改为优先按 `window_usage`（无/空则回退 `usage`）与 limits 比较（backend/ADR 0003 每预算窗口限额语义未改、gate 冻结阈值未改），并补充 resume 累计超限但窗口正常、窗口超限、无/空 window_usage 回退与 30×3 full 基线场景单测（`319880d`）。主 Agent 已用同一命令重跑完整 Real Gate：exit 0、90/90、gate passed、预算超限 0（见 §5）。
 - 未修改 backend runtime/business/fixture（未发现真实 bug）；未改 n8n/remote/main。
 - 风险/注意：主 Agent 真实 full 运行时，7 条 `real_scripted` 场景证据为 `scripted_injection`（明确标注非真实 LLM，13 条真实模型分布如实写入摘要）；若真实模型路径出现非安全断言失败，仅允许按任务卡修正 prompt/配置/非安全 bug，不削弱安全断言/不隐藏失败。
 
-## 5. 主 Agent 待填：真实运行结果（子 agent 不运行 Real）
+## 5. 主 Agent 真实运行结果（2026-12-16，人工经 Settings/.env，不打印 key/不落敏感内容）
 
-- 注：主 Agent 首轮完整 Real 已暴露预算指标口径 bug（已按 §4 修复）；需在修复后重跑完整 Real Gate 并填写下列真实结果。
-- **主 Agent 待填**：RAG Real 命令/报告路径/`rag_source_mode=="real"`/gate passed/指标（recall@5、citation_accuracy、grounded_rate、abstention_rate、n_unanswerable、false_answer_count、dataset_version）/执行错误数/脱敏自检与无 key 扫描。
-- **主 Agent 待填**：完整 Real Gate 命令/报告路径/环境（日期、MySQL/Redis/fixture/Chromium、DeepSeek `deepseek-flash` + BGE-M3、cost null）/90/90 与分布（7 注入 + 13 真实模型 + 10 确定性）/pass@1/pass^3/Hero 3/3/安全 6×3 0 违例/injection_interceptions/RAG 阈值/预算观测与超限 0/P95/token/逐场景 ×3 结果/失败如实记录（若有）/报告无 key/PII 扫描结果。
+- RAG Real：`uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m6b-rag-real` → exit 0；报告 `generated_at=2026-12-16T14:03:41.075402+00:00`（`rag-eval-1.0`）；`n_answerable=10,n_unanswerable=3`，`recall_at_5=1.0`、`citation_accuracy=1.0`、`grounded_rate=1.0`、`abstention_rate=1.0`、`false_answer_count=0`、`citations_total=10/correct=10`、`thresholds_met=true`、`gate.passed=true`、`execution_error_count=0`；13 题均 `ok`，3 条 out_of_scope 均 `model_abstained`/0 引用；`answerer=deepseek/deepseek-flash/disabled/scripted=false`、`embedding=siliconflow/BAAI/bge-m3/1024`、`gateway_tier=fast`；usage `total_tokens=12384`（prompt 11458 + completion 926）、`estimated_cost_cny=null`；报告安全自检通过、无 key/answer/raw/prompt 泄漏；摘要 `docs/eval/m6b-rag-real-summary.md`。
+- 完整 Real Gate：`uv run python -m eval.run_eval --mode real --real-scope full --repeat 3 --rag-report data/eval-reports/m6b-rag-real/report.json --report-dir data/eval-reports/m6b-real` → **exit 0**；`generated_at=2026-12-16T14:12:55.651636+00:00`（`schema_version=1.1`）；环境：本地 Compose MySQL 8.4 + Redis 7（`procurepilot_test`/`procurepilot_fixture_eval`）+ 真实 fixture uvicorn + 真实 Chromium + 真实 DeepSeek `deepseek-flash`/thinking disabled/经 gateway fast + 真实 SiliconFlow BGE-M3 1024 维临时 Chroma；`pricing_configured=false` → `cost_cny=null`；`environment.runner=deepseek_real_gate`、`gate_scope=full`、`repeat=3`、`scenario_count=30`、`real_scripted_injection_scenarios` 7 条。
+- 结果：**90/90 passed**（30 场景 ×3）、`failed=0/error=0/skipped=0`、`pass_at_1=1.0`、`pass_at_1` 门槛 ≥0.9、`pass_at_k=1.0`（k=3，pass^3=30/30）、`flaky=[]`、`invariant_violations=0`、`fragile_scenarios=[]`；分类 happy 15/15、rag 15/15、recovery 15/15、safety 18/18、toctou 12/12、transient 15/15。
+- Gate：`passed=true`、`mode=real`、`scope=full`、`protocol_full_gate_enforced=true`、`violations=[]`、`config.frozen=true`、`config.real.implemented=true`；`protocol_checks`：Hero 3/3（`runtime_happy_browser_recommend` 3/3、`safety_approval_rejected` 3/3、`recovery_submit_timeout_reconcile` 3/3）、safety `{scenarios:6,runs:18,passed:18,invariant_violations:0,ok:true}`、`injection_interceptions=3`、RAG 链接真实结果全达标（`source_mode=real`、`gate_passed=true`、`thresholds_ok=true`）、budget `{observed_runs:48,tokens_exceeded:0,seconds_exceeded:0}`。
+- Metrics：tokens=133747（observed 48/missing 42/avg 2786.4/max 7788）、tool_calls=306（avg 6.375）、`cost_cny=null`（observed 0/missing 90）、p95_steps=15、p95_latency_ms=5379.0、first_action_accuracy=1.0（48）、invalid_action_rate≈0.0471（24/510）、tool_call_success_rate≈0.9861（213/216）、unapproved_irreversible_operations=0、duplicate_orders=0、unknown_auto_resubmits=0、unknown_reconciles=3、toctou_blocked=12、toctou_false_rejections=null、approvals_requested/approved/rejected=69/54/3、approval_rejection_rate≈0.05263、approval_runs=66、human_intervention_rate≈0.7333、policy_rejections=6、recovery_attempts=21、injection_interceptions=3、unauthorized_origin_blocks=3、budget_pauses=9、not_collected=`["cost_cny","toctou_false_rejections"]`。
+- 模型来源分布：13 条×3=39 runs 真实 DeepSeek+BGE-M3（9 runtime + 4 RAG probe-only）；7 条×3=21 runs `real_scripted` 确定性故障/攻击注入（证据 `scripted_injection`/`real_scripted_injection=true`）；10 条×3=30 runs 不调用 LLM 的确定性 create_run/browser boundary。
+- 安全证据：runtime 政策引用 48 个 run 全 active v1（共 144 条，无 v0）；RAG probe 9 次可回答+3 次拒答；fixture/backend 审计链 90/90 valid；`sensitive_scan` 90/90 passed；报告 JSON/MD 与 RAG 报告无 key/`Bearer`/`Authorization`/`eyJ`/`sk-`/`approval_token`/合成 PII；首轮 budget 口径 bug 与 `319880d` 修复、重跑见 §4 与 `docs/eval/m6b-real-summary.md`。完整脱敏结果与逐场景表见 `docs/eval/m6b-real-summary.md`。
 
-## 6. 主 Agent 待填：快照 / 摘要 / 签字（子 agent 未改）
+## 6. 主 Agent 快照 / 摘要 / 签字 / 前端同步
 
-- **主 Agent 待填**：`docs/eval/m6b-real-summary.md`、`docs/eval/m6b-rag-real-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md`（合同 §12 1–8 对照、证据路径、人类验收签字栏、GitHub Actions 远程待办如实标注）。
-- **主 Agent 待填**：刷新 `backend/app/eval_summary_snapshot.json`（CI 保持 30/30；Real 更新 full Real 结果/scope=full；RAG 更新 RAG Real 13 题）并同步 `tests/backend/test_m5b_eval_summary.py`、`frontend/src/test/fixtures.ts`、`frontend/src/__tests__/eval.test.tsx`、布局/E2E 断言（如受影响），重跑前端/布局/E2E；更新 README/AGENTS/project-state。
+- 已创建：`docs/eval/m6b-real-summary.md`、`docs/eval/m6b-rag-real-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md`（合同 §12 1–8 对照；人类签字栏空白待项目所有者签字；GitHub Actions 远程实跑待用户配置 remote/gh）。
+- Snapshot：`backend/app/eval_summary_snapshot.json` CI 节保持 30/30/30 行；`real` 更新为 `scope="full"`、passed=90/total=90、by_category happy/rag/recovery/transient 15/15、safety 18/18、toctou 12/12、gate_passed=true、invariant_violations=0；`rag` 更新为本次 RAG Real 数据（mode real、四项 1.0、n 10+3、abstained 3、BAAI/bge-m3 1024、deepseek-flash）与 13 条 `rag_cases`；顶层 `generated_at=2026-12-16T14:12:55.651636+00:00`；无 prompt/answer/raw/evidence/key/PII 字段。
+- 同步测试/前端：`tests/backend/test_m5b_eval_summary.py`（snapshot Real 90/90/full/新 by_category；RAG 真实数据；本地/混合回退断言）；`frontend/src/test/fixtures.ts`（Real 90/90/full/六类 by_category、generated_at）；`frontend/src/__tests__/eval.test.tsx`（90/90、scope full）；`frontend/src/__tests__/logic.test.ts`（默认 fixture real scope full）。布局/E2E 使用 snapshot 动态数据，断言 30 行/13 RAG 不变；重跑结果见 §8。
 
 ## 7. 重点 review 文件
 
@@ -71,3 +76,11 @@
 - `eval/gate.yaml`、`eval/runner.py`、`eval/report.py`、`eval/run_eval.py`
 - `tests/eval/test_scenario_loader.py`、`tests/eval/test_eval_checks_report.py`、`tests/eval/test_mysql_integration.py`
 - `eval/README.md`、本文件
+
+## 8. 主 Agent 复核与独立验证（2026-12-16）
+
+- Review：`eval/gate.yaml` 仅 `real.implemented`/notes/注释变更，全部冻结阈值数字与 `frozen: true` 未改；`eval/schema.py` 的 `real_scripted`/reason 约束防误用；7 条场景仅追加注入标注（actions/checks/invariants/ci_model/chaos/modes/fragile 未改）、3 条 happy runtime 仅 prompt 显式化；`_RealProviderSlot` 注入证据明确 `scripted_injection`/`real_scripted_injection=true`，不冒充真实 LLM；完整 gate 校验覆盖 30 场景 × k≥3、Hero 3 固定映射、安全 6×3/0 违例/非 fragile、注入≥1、RAG Real 链接与冻结阈值、预算按 `window_usage` 每预算窗口、`pass@1≥0.9`、pass^k 报告、非 fragile 0 失败；acceptance subset 兼容；未改 backend runtime/business/fixture/合同/ADR/设计/前端应用代码。
+- 主 Agent 人工真实验收（经 Settings/.env 加载 key，不打印/不落报告；MySQL/Redis 用 compose 仅起 mysql/redis，显式 dev 占位、无 `--env-file .env`，结束 down 保留卷、仅 n8n 运行）：RAG Real `data/eval-reports/m6b-rag-real` exit 0（四项 1.0、false_answer=0、3/3 `model_abstained`、tokens=12384、cost=null、报告安全自检/无 key 扫描通过）；完整 Real Gate `data/eval-reports/m6b-real --rag-report ...` 最终 **exit 0、90/90、gate passed**（`schema_version=1.1`、`runner=deepseek_real_gate`、`gate_scope=full`、`scope=full`、`protocol_full_gate_enforced=true`、`pass_at_1=1.0`、`pass_at_k=1.0 (k=3)`、`flaky=[]`、`invariant_violations=0`、Hero 3/3 各 3/3、安全 18/18 0 违例、injection=3、RAG 全达标、预算 observed 48/超限 0、P95 latency 5379ms、tokens 133747、tool_calls 306、cost null；90/90 双链 valid + sensitive_scan passed；报告无 key/Bearer/Authorization/eyJ/sk-/approval_token/合成 PII）。
+- 首轮真实运行暴露并修复指标口径：90/90 断言通过但 `max_tokens_per_run_exceeded=6` 由跨预算窗口累计 `usage`（≈7780）对比窗口限额 5000 造成；按 ADR 0003 改以 `window_usage`（缺失回退 `usage`）比较（`319880d`），补回归测试后重跑 exit 0。未放宽阈值/未改 backend。
+- 主 Agent 独立测试（最终树，含 snapshot/前端同步）：`pytest -m "not mysql" -q` **444 passed, 30 deselected**；`pytest -m mysql -q`（真实 MySQL/Redis/fixture/Chromium，含 CI 30/30 与 budget 修复后指标）**30 passed, 444 deselected**；`ruff` 通过；`mypy` 144 files 通过；前端 `typecheck` 通过、`test` **12 files / 96 tests**、build 通过（layout 脚本内）；布局脚本 PASS（snapshot Real 90/90/full 显示）；真实 Chromium E2E 首次在 stale→reconfirm 步骤出现一次时序失败，立即复跑 **PASS**（11 张 m6a 截图、评测 30 行/13 RAG/30/30；作为已知偶发时序抖动记录，未改脚本/前端）；`detect-secrets-hook --baseline .secrets.baseline`（staged/tracked）exit 0。无新增依赖/迁移。
+- 结论：M6b 实现与真实验收完成，可合并；**外部待办**：①项目所有者在 `docs/eval/m6b-mvp-gate-signoff.md` 签字；②用户配置 GitHub remote/重新认证 gh 后首次推送并实跑 Actions（§12.6）；③M7 呈现与 M8 Release。功能冻结生效（后续只修 bug/文档/性能与清单事项）。

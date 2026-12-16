@@ -495,7 +495,7 @@ describe('eval summary mapping', () => {
     expect(view.ci.invariantViolations).toBe(0);
     expect(view.real.source).toBe('snapshot');
     expect(view.real.sourceLabel).toBe('内置快照');
-    expect(view.real.scope).toBe('acceptance_subset');
+    expect(view.real.scope).toBe('full');
     expect(view.rag.recallAt5).toBe(1.0);
     expect(view.rag.citationAccuracy).toBe(1.0);
     expect(view.rag.abstained).toBe(3);
