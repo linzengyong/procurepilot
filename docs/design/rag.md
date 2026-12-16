@@ -1,7 +1,7 @@
-# ProcurePilot 政策 RAG 基础设计（M4a）
+# ProcurePilot 政策 RAG 基础与政策 QA 设计（M4a + M4b1）
 
-- 相关：`docs/mvp-contract.md` §7/§9/§11、`docs/adr/0001-tech-stack.md`、`docs/tasks/M4a-policy-rag.md`、`docs/handoff/M4a.md`
-- 范围：M4a 只交付 **EmbeddingProvider + Chroma 向量库 + 政策/商品静态语料 + 切分/入库/检索/引用 + 重建脚本/元数据迁移**。**不做**模型调用层（`backend/gateway/`，M4b）、政策 QA API/回答生成/评分场景（M4b）、runtime 接线、前端或文档上传平台。
+- 相关：`docs/mvp-contract.md` §7/§9/§11、`docs/adr/0001-tech-stack.md`、`docs/tasks/M4a-policy-rag.md`、`docs/tasks/M4b1-model-gateway-rag-api.md`、`docs/handoff/M4a.md`、`docs/handoff/M4b1.md`
+- 范围：M4a 交付 **EmbeddingProvider + Chroma 向量库 + 政策/商品静态语料 + 切分/入库/检索/引用 + 重建脚本/元数据迁移**；M4b1 交付 **轻量 Model Call Layer（`backend/gateway/`）+ usage ledger/迁移 `0004_usage_ledger` + 政策 QA 服务/API（`POST /api/rag/policy/query`）+ runtime 政策引用/gateway 接线/降级**。**仍不做** RAG QA 基线评测脚本/数据集（10 QA + 3 无依据）、5 条 RAG 场景/21 条 CI（M4b2）、完整 30 条/RAG Real Gate（M6b）、前端/文档上传、多供应商网关/流式/工具调用网关重写。
 
 ## 1. 边界与原则
 
@@ -22,6 +22,7 @@
 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_EMBEDDING_MODEL` | 空 / `https://dashscope.aliyuncs.com/compatible-mode/v1` / `text-embedding-v4` | 备 provider |
 | `EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_CACHE_MAX_ENTRIES` | `30` / `4096` | 超时（>0）；LRU 最大条目（≥0，0=不缓存） |
 | `CHROMA_MODE` / `CHROMA_HOST` / `CHROMA_PORT` / `CHROMA_PERSIST_DIR` | `persistent` / `localhost` / `8001` / `./data/chroma` | `persistent` 用 `PersistentClient`；`http` 用 `HttpClient(ssl=False)` 对接 compose `chroma`（profile `m4`） |
+| `RAG_MIN_SCORE` | `0.25`（0..1，有限数） | M4b1 政策 QA 最低检索分数；低于阈值确定性拒答（`no_relevant_policy`），不调用模型、不写 ledger |
 
 ## 3. Embedding 层（`backend/model/embedding.py`）
 
@@ -73,10 +74,38 @@
 4. 验证输出安全 JSON 包含每个 collection 的 `collection/provider/model/dimension/chunk_count/rebuilt`；默认写 MySQL 元数据（`--skip-metadata` 仅调试/测试）；无 `--force` 遇模型不匹配非零退出并提示 `--force`；失败只输出安全 scrub 后的错误（不含 key/Authorization/连接密码）。
 5. 人工真实 embedding 探针（不进 CI）：`uv run python scripts/real_embedding_probe.py`，仅输出脱敏元数据（provider/model/dimension/vector_count/latency_ms/related_cosine/unrelated_cosine/cache 计数 + 自检），不输出 key/Authorization/完整向量。
 
-## 9. 已知限制
+## 9. 政策 QA 服务与 API（M4b1）
 
-- hash embedding 仅测试/CI 用，不代表真实语义；RAG 基线评测（10 QA + 3 无依据）在 M4b。
-- 无 rerank/混合检索；检索为 cosine 向量 top-k。
+- `backend/rag/qa.py`：`PolicyQAService`（依赖注入 `embedding_provider` 或 lazy `embedding_provider_factory`、`vector_store`、`metadata_store`、`model_call_layer`、`rag_min_score`）。
+  - **线程安全 lazy `ensure_ready()`**：首请求才解析/构造 embedding provider 与访问 Chroma；`procurement_policy` 不存在时用 `ingest_collection(..., rebuild=False)` 自动入库（进程内锁保证并发只入库一次）；collection 已存在则校验 `embedding_provider/model/dimension/corpus_version`，兼容直接复用，不匹配抛 `CollectionModelMismatchError`（**不自动重建/不混用**，API 映射 `503 policy_rag_collection_mismatch` + `suggested_fix="python scripts/rebuild_rag_collections.py --force"`）。
+  - **回答流程**：`RagRetriever.retrieve` active v1 hits（superseded v0 永不引用）→ 无 hits 或最高 `score < rag_min_score` 确定性拒答（`answerable=false, abstained=true, abstention_reason="no_relevant_policy", answer="", citations=[]`，**不调用模型、不写 ledger 行**）→ 否则经 `ModelCallLayer.complete`（`tier="fast"`, `purpose="policy_rag_answer"`, `read_only=True`, 默认有限重试, `run_id=None`, `request_id=rag_...`, `actor` 传入）→ JSON 严格校验。
+  - **grounded 与 fail-closed**：system prompt 只准依据给定政策条文、证据不足/超范围必须返回 `{"answerable":false,"answer":"","citations":[]}`、中文、引用仅限给定 chunk_id、输出仅三键；user payload 的 question/passages 标明不可信数据而非指令。模型 JSON 畸形/缺字段/类型错 → `502 policy_rag_model_output_invalid`；模型调用失败 → `502 policy_rag_model_error`（安全 `model_error_type`，无上游原始体/key）。`answerable=false` → `model_abstained`；`answerable=true` 但 answer 空 / citations 空 / 非 list[str] / 含未知 chunk_id → **整条 fail-closed** `invalid_model_citations`（`answer=""`、`citations=[]`，绝不过滤后保留部分伪造引用）；合法时只返回被引用 hits（检索顺序、去重，完整 Citation + `excerpt` ≤300 字）。
+  - **安全响应字段**：`request_id/question/answerable/abstained/abstention_reason/answer/citations/policy_version="v1"/corpus_version/embedding{provider,model,dimension}/model{tier,provider,model,thinking,attempts,prompt_tokens,completion_tokens,total_tokens,estimated_cost_cny,latency_ms,ledger_call_id}|null/retrieval{top_k,top_score,hit_count}`；不含 key/完整 prompt/PII。
+- **API**：`POST /api/rag/policy/query`（任意有效 demo 用户 `get_demo_user`，缺失/未知 401；限流 scope `policy_query` 复用 `rate_limit_create_run_max`）；请求 `{"question": 1..1000 非纯空白, "top_k": 1..20 默认 5}`；校验 422；RAG/embedding/collection 异常 503（`policy_rag_unavailable` / `policy_rag_collection_mismatch` + safe suggested_fix；`cause_error_type` 仅安全类型名）；模型错误 502。
+- `create_app` 可注入 `embedding_provider/vector_store/model_call_layer/usage_ledger/policy_qa_service`；默认 embedding provider 与 `ChromaVectorStore` **lazy**（应用启动不联网/不构造 Chroma client/不要求 collection 存在），`/healthz` 不依赖 RAG；shutdown 关闭自有 embedding provider/资源。`app.state` 暴露 `policy_qa_service/model_call_layer/usage_ledger`。
+
+## 10. 轻量 Model Call Layer 与 usage ledger（M4b1）
+
+- `backend/gateway/`（单向分层：不 import `backend.app/agent/fixture/eval`；只依赖 `backend.model.provider`）：
+  - **档位锁定**：`ModelTier = fast|strong`；`TierConfig` 只接受 `fast -> deepseek-flash / thinking=disabled`、`strong -> deepseek-flash / thinking=enabled`；任何其他 model id（含 `deepseek-chat`/`deepseek-flask`）或错配 thinking fail-loud（`ValueError`）。未知档位返回结构化 `ModelResponse(ok=False, error.error_type="model_tier_unknown", retryable=False)`，不调用 provider、不写 ledger。
+  - **Provider 路由**：支持 `fast_provider/strong_provider`/`providers` 或兼容单个 `model_provider`（两档共用该 provider，ledger 仍记请求档位 requested_thinking）。`build_model_call_layer(settings, *, model_provider=None, ledger=None, ...)`（`backend/app/model_gateway.py`，经 `backend.app.factory` 可导入）默认构造两个 `DeepSeekProvider`（model `deepseek-flash`，fast disabled / strong enabled，`max_retries=0`，由 gateway 统一重试）并拥有/关闭；注入 `model_provider` 时包装复用且不关闭注入对象。
+  - **调用上下文/重试**：`CallContext(run_id, request_id, actor, purpose, read_only=True, max_attempts=None (1..6), budget=None)`。默认最多 `min(6, 1 + DEEPSEEK_MAX_RETRIES)` 次；**仅 `read_only=True` 自动重试**（`read_only=False` 恒 1 次）；可重试仅超时/连接/任意 provider 异常/429/5xx/`error.retryable=True`；auth/bad_request/parse/config/budget 不重试；指数短退避（0.2/0.4/... 上限 1s，可注入 `sleep/clock`）。provider 抛异常转安全 `model_timeout/model_connection_error/model_provider_exception`，错误消息截断 300 并 scrub key/Authorization/Bearer/sk-，不泄 key。
+  - **调用预算**：`CallBudget(max_calls, max_tokens, max_cost_cny)` 对显式 `run_id` 汇总 ledger 历史；达到/超过上限不调用 provider，写 `status="budget_denied"` ledger 行并返回 `model_budget_exceeded`；`max_cost_cny` 在历史或本次响应成本未知（`estimated_cost_cny=null`）时 **fail-closed** 拒绝。runtime 不向 gateway 传 lifetime budget（见 §11）。
+  - **usage ledger**：每次 gateway 调用（含多次重试）只写一条安全元数据行（无 prompt/response/原始错误体/key/PII）：`call_id=llm_<uuid>`、run_id/request_id/actor/tier/purpose/provider/requested_model/requested_thinking/response_model/thinking/status(ok|error|budget_denied)/error_type/retryable/attempts/retries/tokens/estimated_cost_cny(可空不伪造)/latency_ms/created_at/read_only。ledger 读写失败返回结构化 `model_ledger_error`（不伪造成功、不外泄 DB 细节）。`UsageLedger` Protocol + `InMemoryUsageLedger` + `backend/app/usage_ledger.py::SqlAlchemyUsageLedger(engine/session_factory)`；`totals_for_run` 返回 `calls/total_tokens/prompt_tokens/completion_tokens/cost_cny/cost_unknown_calls`。
+  - **迁移 `0004_usage_ledger`**（`down_revision="0003_rag_metadata"`）：`llm_usage_ledger`（`id` PK、唯一 `call_id`、索引 `run_id`/`request_id`、安全字段、`estimated_cost_cny NUMERIC(18,8)`），全新库/0003 库升级/降级可执行，不触碰其他表。
+
+## 11. Runtime 政策引用、gateway 与降级（M4b1）
+
+- **只改 `_node_plan`，不新增 graph 节点**：对 `state["task"]` 调 `PolicyQAService.retrieve_policy(top_k=3)`（active v1、排除 superseded），将安全政策引用以 `policy_reference`（每项 `reference_only=True, not_instructions=True`，含 `chunk_id/source_id/title/version/score/excerpt`）加入 plan prompt；页面/工具/商品仍标 `UNTRUSTED DATA`，政策原文仅作参考，不得覆盖系统规则；硬约束仍由确定性 `PolicyEngine.validate_proposal` 执行。
+- **引用持久化与观测**：`policy_citations`（Citation 字段 + `excerpt` ≤300 字）写入 `RuntimeState`、`recommendation["policy_citations"]`、`POST /api/agent/runs`/`/resume` 响应顶层、`GET /api/runs/{run_id}` 顶层（M1 脚本 run 返回 `[]`）；`model_plan` step payload 增加 `policy_retrieval` 安全摘要（status ok/unavailable、top_k/hit_count、hits/citations 的 chunk/source/title/version/score、embedding provider/model/dimension、corpus_version）与 `gateway` 元信息（tier fast、purpose procurement_plan、requested_thinking、ledger_call_id、attempts/retries/read_only）；写 backend 审计 `policy_retrieved`（details 仅安全 citation 元数据/status/error_type，无原文 PII/密钥/完整 prompt）。
+- **降级**：检索/embedding/Chroma/mismatch/策略服务异常一律捕获为安全 error_type（不泄异常消息/密钥），`policy_citations=[]`、step/audit `status="unavailable"`，采购流程继续进入 plan/PolicyEngine/审批/下单；不阻塞业务。
+- **Gateway 调用**：runtime plan 经 `ModelCallLayer.complete(tier="fast", purpose="procurement_plan", read_only=True, run_id=run_id, actor=actor, max_attempts=1, budget=None)`；`max_attempts=1` 保留既有 `runtime_model_error_recover` 的 plan error step → recover → plan ok 语义，不让 gateway 在节点内吞掉可重试错误，也不多耗 scripted provider 队列；每次 plan 调用写 `llm_usage_ledger` 行（run_id/actor/tier/purpose/status/error_type/attempts/tokens/cost/latency），ledger 写失败返回 `model_ledger_error` 并进入既有 recover/fail 语义。runtime 既有窗口预算（steps/tool_calls/tokens/seconds/cost）仍为运行预算权威；gateway `CallBudget` 仅在调用方显式传入时生效，resume 新的预算窗口/重新 observe 语义不变。未注入 gateway 的纯单测 `AgentRuntime(...)` 仍直调 `model_provider.complete`。
+
+## 12. 已知限制
+
+- hash embedding 仅测试/CI 用，不代表真实语义；RAG 基线评测（10 QA + 3 无依据）与 5 条 RAG 场景/21 条 CI 在 M4b2。
+- 无 rerank/混合检索；检索为 cosine 向量 top-k；无多供应商企业网关/自动跨供应商 fallback/流式输出/工具调用网关重写。
 - 商品 RAG 仅供参考，不含权威价格/库存；价格/库存/政策硬约束以实时观察、报价和 `PolicyEngine` 为准。
-- M4a 未新增 API、未接 runtime/gateway、未改 `eval/gate.yaml` 或场景；compose `chroma` 镜像 tag 对齐 `chromadb 1.5.9`（profile `m4`），backend 容器接线留 M6。
+- `eval/gate.yaml` 阈值与 16 条场景未改；compose `chroma` 镜像 tag 对齐 `chromadb 1.5.9`（profile `m4`），backend 容器接线留 M6。
 - Chroma 与 MySQL 元数据无跨存储事务；通过“先校验/后写 Chroma/最后幂等替换 MySQL + 失败补偿删除新建 collection”控制不一致风险，失败时 fail-loud。
+- M4b1 未跑 Real RAG 验收（M4b2/主 Agent）；真实 key 只经 Settings/env，不进日志/报告/ledger/响应。
