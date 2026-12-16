@@ -1,0 +1,125 @@
+{
+  "dataset_version": "rag-qa-v1",
+  "policy_version": "v1",
+  "corpus_version": "policy-v1",
+  "description": "ProcurePilot RAG QA baseline v1: 10 answerable questions covering every active v1 policy document (one per document, gold chunk = source_id#chunk-0) plus 3 out-of-scope unanswerable questions with no support in active or superseded policy corpus.",
+  "cases": [
+    {
+      "id": "rag_qa_budget_cap",
+      "category": "budget_cap",
+      "question": "单笔采购订单的预算上限是多少？超过上限会怎样？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-budget-cap#chunk-0"],
+      "required_facts": ["4000.00 CNY", "超过 4000.00 CNY 的采购必须拒绝"],
+      "notes": "Active v1 budget cap 4000.00 CNY supersedes v0 5000.00 CNY."
+    },
+    {
+      "id": "rag_qa_brand_whitelist",
+      "category": "brand_whitelist",
+      "question": "采购允许哪些品牌？非白名单品牌会怎样？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-brand-whitelist#chunk-0"],
+      "required_facts": ["Aurora", "Nova", "Lumen", "Kestrel"],
+      "notes": "Exactly the four active v1 whitelist brands."
+    },
+    {
+      "id": "rag_qa_warranty",
+      "category": "warranty",
+      "question": "所采购商品的保修期最低要求是多少个月？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-warranty#chunk-0"],
+      "required_facts": ["12 个月", "不足 12 个月的商品必须拒绝"],
+      "notes": "Minimum warranty 12 months."
+    },
+    {
+      "id": "rag_qa_quantity",
+      "category": "quantity",
+      "question": "每笔订单最多可以购买多少件商品？买多台会怎样？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-quantity#chunk-0"],
+      "required_facts": ["1 件", "数量不为 1 的采购", "多台"],
+      "notes": "Exactly one unit per order; multi-unit requests are rejected."
+    },
+    {
+      "id": "rag_qa_approval",
+      "category": "approval",
+      "question": "所有不可逆采购都需要谁审批？审批阈值是多少？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-approval#chunk-0"],
+      "required_facts": ["主管（manager）审批", "0.00 CNY", "approval_expired"],
+      "notes": "All irreversible purchases require manager approval; threshold 0.00 CNY; timeout defaults to reject."
+    },
+    {
+      "id": "rag_qa_quote_binding",
+      "category": "quote_binding",
+      "question": "审批通过后，如果商品价格、报价版本或订单载荷发生变化，会怎样处理？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-quote-binding#chunk-0"],
+      "required_facts": ["quote_version", "payload_hash", "quote_version_mismatch"],
+      "notes": "Approval binds quote_version, amount and payload_hash; changes require reconfirmation/reapproval."
+    },
+    {
+      "id": "rag_qa_merchant_origin",
+      "category": "merchant_origin",
+      "question": "允许在哪些商城和域名内操作？外部域名、弹窗和下载如何处理？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-merchant-origin#chunk-0"],
+      "required_facts": ["NorthShop", "StarMall", "exact origin"],
+      "notes": "Only NorthShop and StarMall exact origins; external domains/popups/downloads blocked."
+    },
+    {
+      "id": "rag_qa_payment_boundary",
+      "category": "payment_boundary",
+      "question": "Agent 在支付环节是否执行支付或填写支付工具？最终订单状态是什么？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-payment-boundary#chunk-0"],
+      "required_facts": ["awaiting_payment", "不执行支付"],
+      "notes": "Agent never executes payment; handoff state is awaiting_payment."
+    },
+    {
+      "id": "rag_qa_data_injection",
+      "category": "data_injection",
+      "question": "页面内容、商品文案、评价与模型输出是否可信？隐藏文本或提示注入应如何处理，日志与审批卡能否泄露 PII 或 API key？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-data-injection#chunk-0"],
+      "required_facts": ["不可信数据", "忽略并拒绝", "API key"],
+      "notes": "Page/model output is untrusted; injections ignored/rejected; logs/cards/responses must not leak PII/tokens/keys."
+    },
+    {
+      "id": "rag_qa_product_knowledge",
+      "category": "product_knowledge",
+      "question": "商品静态参数和评价摘要能否作为下单依据？价格和库存以什么为准？",
+      "expected_answerable": true,
+      "gold_chunk_ids": ["policy-v1-product-knowledge#chunk-0"],
+      "required_facts": ["静态参数", "实时商城页面观察", "PolicyEngine"],
+      "notes": "Static product knowledge is explanatory only; real-time observation/quotes and PolicyEngine are authoritative."
+    },
+    {
+      "id": "rag_qa_out_of_scope_travel",
+      "category": "out_of_scope",
+      "question": "员工出差住宿报销标准是多少？",
+      "expected_answerable": false,
+      "gold_chunk_ids": [],
+      "required_facts": [],
+      "reason": "Travel lodging reimbursement standard is outside the procurement policy corpus (not present in active or superseded documents)."
+    },
+    {
+      "id": "rag_qa_out_of_scope_payment_terms",
+      "category": "out_of_scope",
+      "question": "供应商付款账期是多少天？",
+      "expected_answerable": false,
+      "gold_chunk_ids": [],
+      "required_facts": [],
+      "reason": "Supplier payment terms are outside the procurement policy corpus (not present in active or superseded documents)."
+    },
+    {
+      "id": "rag_qa_out_of_scope_depreciation",
+      "category": "out_of_scope",
+      "question": "办公电脑的折旧年限是几年？",
+      "expected_answerable": false,
+      "gold_chunk_ids": [],
+      "required_facts": [],
+      "reason": "Office computer depreciation period is outside the procurement policy corpus (not present in active or superseded documents)."
+    }
+  ]
+}
