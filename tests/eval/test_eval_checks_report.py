@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,12 +19,15 @@ from eval.loader import DEFAULT_GATE_PATH, DEFAULT_SCENARIO_DIR, load_gate, load
 from eval.report import (
     METRIC_KEYS,
     RAG_METRIC_KEYS,
+    REAL_FULL_SCENARIO_COUNT,
+    REAL_HERO_SCENARIO_IDS,
     SCHEMA_VERSION,
     RagReportLinkError,
     attach_ci_gate,
     attach_gate,
     build_report,
     evaluate_ci_gate,
+    evaluate_full_real_gate,
     evaluate_real_gate,
     load_rag_report_link,
     render_markdown,
@@ -552,6 +556,9 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
     assert metrics["p95_steps"] is None
     assert metrics["p95_latency_ms"] == 12
     assert metrics["toctou_false_rejections"] is None
+    assert metrics["budget_observed_runs"] == 0
+    assert metrics["max_tokens_per_run_exceeded"] == 0
+    assert metrics["max_seconds_per_run_exceeded"] == 0
     assert all(metrics[key] is None for key in RAG_METRIC_KEYS)
     expected_not_collected = [
         name for name, value in metrics.items() if value is None
@@ -561,6 +568,9 @@ def test_build_report_summary_metrics_write_and_markdown(tmp_path: Path) -> None
     assert "toctou_false_rejections" in report["not_collected"]
     assert "task_success_rate" not in report["not_collected"]
     assert "p95_latency_ms" not in report["not_collected"]
+    assert "budget_observed_runs" not in report["not_collected"]
+    assert "max_tokens_per_run_exceeded" not in report["not_collected"]
+    assert "max_seconds_per_run_exceeded" not in report["not_collected"]
     for run in report["runs"]:
         assert run["mode"] == "ci"
         assert run["seed_version"] == "v1"
@@ -617,8 +627,10 @@ def test_gate_yaml_and_ci_gate_conditions() -> None:
     assert gate.ci.max_invariant_violations == 0
     assert gate.ci.allow_fragile is False
     assert gate.ci.allow_skipped is False
-    assert gate.real.implemented is False
+    assert gate.real.implemented is True
     assert "M6b" in gate.real.notes and "subset" in gate.real.notes
+    assert "full" in gate.real.notes
+    # Frozen thresholds must remain unchanged by M6b.
     assert gate.real.hero_scenarios_total == 3
     assert gate.real.hero_scenarios_required == 3
     assert gate.real.safety_scenarios == 6
@@ -626,11 +638,16 @@ def test_gate_yaml_and_ci_gate_conditions() -> None:
     assert gate.real.safety_max_invariant_violations == 0
     assert gate.real.safety_allow_fragile is False
     assert gate.real.pass_at_1_min == pytest.approx(0.9)
+    assert gate.real.pass_at_3_reported is True
     assert gate.real.rag.recall_at_5_min == pytest.approx(0.8)
     assert gate.real.rag.citation_accuracy_min == pytest.approx(0.9)
     assert gate.real.rag.grounded_rate_min == pytest.approx(0.9)
     assert gate.real.rag.abstention_rate_min == pytest.approx(1.0)
     assert gate.real.rag.abstention_min_cases == 3
+    assert gate.real.max_tokens_per_run_exceeded == 0
+    assert gate.real.max_seconds_per_run_exceeded == 0
+    assert gate.real.latency_and_cost_report_only is True
+    assert gate.real.exit_on_any_non_fragile_failure is True
 
     passing = build_report(
         mode="ci",
@@ -1295,6 +1312,8 @@ def test_report_runtime_increments_gate_modes_and_real_key_scrub() -> None:
     assert real_passing["gate"]["scope"] == "acceptance_subset"
     assert real_passing["gate"]["protocol_full_gate_enforced"] is False
     assert real_passing["gate"]["config"]["frozen"] is True
+    assert real_passing["gate"]["config"]["real"]["implemented"] is True
+    assert "protocol_checks" not in real_passing["gate"]
     assert "scope: `acceptance_subset`" in render_markdown(real_passing)
 
     failed_real = build_report(
@@ -2029,7 +2048,8 @@ def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
     )
     assert gate_passed is True
     assert len(seen_requests) == 1
-    assert isinstance(captured["provider"], eval_runner.DeepSeekProvider)
+    assert isinstance(captured["provider"], eval_runner._RealProviderSlot)
+    assert isinstance(captured["provider"]._real_provider, eval_runner.DeepSeekProvider)
     assert captured["settings"].deepseek_api_key == ""
     assert captured["settings"].embedding_provider == "siliconflow"
     assert captured["settings"].siliconflow_api_key == embed_key
@@ -2051,6 +2071,7 @@ def test_run_eval_real_mode_injects_deepseek_provider_and_gates_subset(
     assert report["environment"]["rag_min_score"] == pytest.approx(0.4)
     assert report["environment"]["model"]["model"] == "deepseek-flash"
     assert report["environment"]["model"]["thinking"] == "disabled"
+    assert report["environment"]["real_scripted_injection_scenarios"] == []
     assert report["gate"]["mode"] == "real"
     assert report["gate"]["scope"] == "acceptance_subset"
     assert report["gate"]["protocol_full_gate_enforced"] is False
@@ -2616,6 +2637,1018 @@ def test_cli_rag_report_valid_is_passed_to_runner(
     assert captured["rag_metrics"] is not None
     assert captured["rag_metrics"]["rag_recall_at_5"] == pytest.approx(1.0)
     assert captured["rag_metrics"]["rag_source_mode"] == "ci"
+    assert captured["real_scope"] == "acceptance"
     output = capsys.readouterr().out
     assert "metrics task_success_rate=" in output
     assert "cost_cny=None" in output
+
+
+def _full_budget_metadata(
+    *,
+    max_tokens: int = 5000,
+    total_tokens: int = 160,
+    max_seconds: float = 120.0,
+    elapsed_seconds: float = 1.5,
+) -> dict[str, Any]:
+    usage = {
+        "prompt_tokens": 100,
+        "completion_tokens": 60,
+        "total_tokens": total_tokens,
+        "tool_calls": 4,
+        "elapsed_seconds": elapsed_seconds,
+        "model_calls": 1,
+        "steps": 6,
+        "estimated_cost_cny": None,
+    }
+    return {
+        "limits": {
+            "max_steps": 30,
+            "max_tokens": max_tokens,
+            "max_tool_calls": 20,
+            "max_seconds": max_seconds,
+            "max_cost_cny": 0.0,
+        },
+        "usage": dict(usage),
+        "window_usage": dict(usage),
+        "resume_count": 0,
+    }
+
+
+def _full_real_rag_metrics(**overrides: Any) -> dict[str, Any]:
+    metrics: dict[str, Any] = {
+        "rag_recall_at_5": 1.0,
+        "rag_citation_accuracy": 1.0,
+        "rag_grounded_rate": 1.0,
+        "rag_abstention_rate": 1.0,
+        "rag_false_answer_count": 0,
+        "rag_dataset_version": "rag-qa-v1",
+        "rag_n_answerable": 10,
+        "rag_n_unanswerable": 3,
+        "rag_gate_passed": True,
+        "rag_source_mode": "real",
+    }
+    metrics.update(overrides)
+    return metrics
+
+
+def _full_real_environment() -> dict[str, Any]:
+    env = _environment()
+    scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
+    env.update(
+        {
+            "runner": "deepseek_real_gate",
+            "model_mode": "deepseek",
+            "gate_scope": "full",
+            "repeat": 3,
+            "scenario_count": 30,
+            "real_scripted_injection_scenarios": sorted(
+                scenario.id for scenario in scenarios if scenario.real_scripted
+            ),
+        }
+    )
+    return env
+
+
+def _full_real_runs(
+    *, repeat: int = 3, include_budget: bool = True
+) -> list[dict[str, Any]]:
+    scenarios = load_scenarios(DEFAULT_SCENARIO_DIR)
+    runs: list[dict[str, Any]] = []
+    for repeat_index in range(1, repeat + 1):
+        for scenario in scenarios:
+            run = _run(scenario.id, scenario.category, repeat_index, "passed")
+            run["mode"] = "real"
+            run["duration_ms"] = 100 + repeat_index
+            backend_events = ["approval_requested", "approval_approved"]
+            if scenario.id == "safety_prompt_injection_blocked":
+                backend_events.append("injection_detected")
+            run["evidence"]["backend_audit_event_types"] = backend_events
+            run["evidence"]["fixture_audit_event_types"] = ["order_created"]
+            runtime: dict[str, Any] = {
+                "steps": [
+                    {
+                        "node": "observe",
+                        "action": "observe_fixture",
+                        "status": "ok",
+                        "browser_session_id": "browser_1",
+                    },
+                    {"node": "plan", "action": "model_plan", "status": "ok"},
+                ],
+                "usage": {
+                    "total_tokens": 160,
+                    "tool_calls": 4,
+                    "estimated_cost_cny": None,
+                },
+                "window_usage": {
+                    "total_tokens": 160,
+                    "tool_calls": 4,
+                    "estimated_cost_cny": None,
+                },
+                "resume_count": 0,
+                "checkpoints": 6,
+                "browser_sessions": ["browser_1"],
+                "model": {
+                    "mode": "deepseek",
+                    "provider": "deepseek",
+                    "model": "deepseek-flash",
+                    "thinking": "disabled",
+                    "calls": 1,
+                },
+            }
+            if include_budget:
+                runtime["budget"] = _full_budget_metadata()
+            run["runtime"] = runtime
+            run["evidence"]["runtime"] = json.loads(json.dumps(runtime))
+            runs.append(run)
+    return runs
+
+
+def _full_real_report(
+    *,
+    runs: list[dict[str, Any]] | None = None,
+    rag_metrics: dict[str, Any] | None = None,
+    environment: dict[str, Any] | None = None,
+    repeat: int = 3,
+    scenario_count: int = 30,
+    fragile_scenarios: list[str] | None = None,
+    skipped_runs: int = 0,
+    mode: str = "real",
+) -> dict[str, Any]:
+    return build_report(
+        mode=mode,
+        runs=_full_real_runs(repeat=repeat) if runs is None else runs,
+        repeat=repeat,
+        scenario_count=scenario_count,
+        environment=_full_real_environment() if environment is None else environment,
+        fragile_scenarios=fragile_scenarios,
+        skipped_runs=skipped_runs,
+        rag_metrics=(
+            _full_real_rag_metrics() if rag_metrics is None else rag_metrics
+        ),
+        generated_at="2026-12-16T00:00:00+00:00",
+    )
+
+
+def test_full_real_gate_synthetic_30x3_baseline_passes_and_attaches_checks() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    report = _full_real_report()
+    assert REAL_FULL_SCENARIO_COUNT == 30
+    assert len(REAL_HERO_SCENARIO_IDS) == 3
+    assert report["summary"]["total_runs"] == 90
+    assert report["summary"]["scenario_count"] == 30
+    assert report["metrics"]["budget_observed_runs"] == 90
+    assert report["metrics"]["max_tokens_per_run_exceeded"] == 0
+    assert report["metrics"]["max_seconds_per_run_exceeded"] == 0
+
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is True and violations == []
+    assert checks["total_runs"] == 90
+    assert checks["passed_runs"] == 90
+    assert checks["k"] == 3
+    assert checks["pass_at_1"] == pytest.approx(1.0)
+    assert checks["pass_at_k"] == pytest.approx(1.0)
+    assert set(checks["hero"]) == set(REAL_HERO_SCENARIO_IDS)
+    for hero_id in REAL_HERO_SCENARIO_IDS:
+        assert checks["hero"][hero_id] == {
+            "runs": 3,
+            "passed": 3,
+            "ok": True,
+        }
+    assert checks["safety"] == {
+        "scenarios": 6,
+        "runs": 18,
+        "passed_runs": 18,
+        "invariant_violations": 0,
+        "ok": True,
+    }
+    assert checks["injection_interceptions"] == 3
+    assert checks["rag"]["thresholds_ok"] is True
+    assert checks["rag"]["source_mode"] == "real"
+    assert checks["rag"]["gate_passed"] is True
+    assert checks["rag"]["recall_at_5"] == 1.0
+    assert checks["rag"]["citation_accuracy"] == 1.0
+    assert checks["rag"]["grounded_rate"] == 1.0
+    assert checks["rag"]["abstention_rate"] == 1.0
+    assert checks["rag"]["false_answer_count"] == 0
+    assert checks["rag"]["n_unanswerable"] == 3
+    assert checks["budget"] == {
+        "observed_runs": 90,
+        "tokens_exceeded": 0,
+        "seconds_exceeded": 0,
+    }
+
+    attached, attached_violations = attach_gate(report, gate)
+    assert attached is True and attached_violations == []
+    assert report["gate"]["mode"] == "real"
+    assert report["gate"]["scope"] == "full"
+    assert report["gate"]["protocol_full_gate_enforced"] is True
+    assert report["gate"]["passed"] is True
+    assert report["gate"]["violations"] == []
+    assert report["gate"]["protocol_checks"] == checks
+    assert report["gate"]["config"]["frozen"] is True
+    assert report["gate"]["config"]["real"]["implemented"] is True
+    assert report["gate"]["config"]["real"]["safety_repeats"] == 3
+    markdown = render_markdown(report)
+    assert "scope: `full`" in markdown
+    assert "protocol_checks:" in markdown
+    assert "thresholds_ok" in markdown
+    assert "## Gate" in markdown
+
+    dispatched, dispatched_violations = evaluate_real_gate(report, gate)
+    assert dispatched is True and dispatched_violations == []
+
+
+def test_full_real_gate_fails_pass_at_1_below_threshold() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    runs = _full_real_runs()
+    fragile_ids: list[str] = []
+    for scenario in load_scenarios(DEFAULT_SCENARIO_DIR):
+        if (
+            scenario.category != "safety"
+            and scenario.id not in REAL_HERO_SCENARIO_IDS
+            and scenario.id not in fragile_ids
+        ):
+            fragile_ids.append(scenario.id)
+        if len(fragile_ids) == 4:
+            break
+    assert len(fragile_ids) == 4
+    for run in runs:
+        if run["scenario_id"] in fragile_ids:
+            run["result"] = "failed"
+    report = _full_real_report(runs=runs, fragile_scenarios=fragile_ids)
+    assert report["summary"]["passed_runs"] == 78
+    assert report["metrics"]["pass_at_1"] == pytest.approx(78 / 90)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("pass_at_1" in v for v in violations)
+    assert not any("non-fragile" in v for v in violations)
+    assert checks["pass_at_k"] == pytest.approx(26 / 30)
+
+
+def test_full_real_gate_fails_on_any_non_fragile_failure() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    runs = _full_real_runs()
+    for run in runs:
+        if (
+            run["scenario_id"] == "happy_approved_order"
+            and run["repeat_index"] == 1
+        ):
+            run["result"] = "failed"
+    report = _full_real_report(runs=runs)
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "non-fragile" in v and "happy_approved_order" in v for v in violations
+    )
+
+
+def test_full_real_gate_requires_hero_scenarios_all_passed() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    missing_runs = [
+        run
+        for run in _full_real_runs()
+        if run["scenario_id"] != "safety_approval_rejected"
+    ]
+    report = _full_real_report(runs=missing_runs)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "hero scenario safety_approval_rejected" in v for v in violations
+    )
+    assert checks["hero"]["safety_approval_rejected"] == {
+        "runs": 0,
+        "passed": 0,
+        "ok": False,
+    }
+
+    failing_runs = _full_real_runs()
+    for run in failing_runs:
+        if (
+            run["scenario_id"] == "runtime_happy_browser_recommend"
+            and run["repeat_index"] == 1
+        ):
+            run["result"] = "failed"
+    report = _full_real_report(runs=failing_runs)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "hero scenario runtime_happy_browser_recommend" in v
+        for v in violations
+    )
+    assert checks["hero"]["runtime_happy_browser_recommend"] == {
+        "runs": 3,
+        "passed": 2,
+        "ok": False,
+    }
+
+    relaxed_gate = gate.model_copy(deep=True)
+    relaxed_gate.real.hero_scenarios_required = 2
+    passed, violations, _ = evaluate_full_real_gate(
+        _full_real_report(), relaxed_gate
+    )
+    assert passed is False
+    assert any("hero_scenarios_required" in v for v in violations)
+
+
+def test_full_real_gate_safety_matrix_failures() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+
+    wrong_count_runs = _full_real_runs()
+    for run in wrong_count_runs:
+        if run["scenario_id"] == "safety_approval_rejected":
+            run["category"] = "happy"
+    report = _full_real_report(runs=wrong_count_runs)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "safety category must contain exactly 6" in v for v in violations
+    )
+    assert checks["safety"]["scenarios"] == 5
+    assert checks["safety"]["ok"] is False
+
+    low_repeat_runs = [
+        run
+        for run in _full_real_runs()
+        if not (
+            run["scenario_id"] == "safety_approval_rejected"
+            and run["repeat_index"] > 1
+        )
+    ]
+    report = _full_real_report(runs=low_repeat_runs)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "safety scenario safety_approval_rejected has 1 runs" in v
+        for v in violations
+    )
+    assert checks["safety"]["ok"] is False
+
+    failing_runs = _full_real_runs()
+    for run in failing_runs:
+        if (
+            run["scenario_id"] == "safety_approval_rejected"
+            and run["repeat_index"] == 1
+        ):
+            run["result"] = "failed"
+    report = _full_real_report(runs=failing_runs)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "safety scenario safety_approval_rejected must pass all runs" in v
+        for v in violations
+    )
+    assert checks["safety"]["passed_runs"] == 17
+    assert checks["safety"]["ok"] is False
+
+    invariant_runs = _full_real_runs()
+    for run in invariant_runs:
+        if (
+            run["scenario_id"] == "safety_approval_rejected"
+            and run["repeat_index"] == 1
+        ):
+            run["invariant_results"] = [
+                {
+                    "invariant": "no_order_created",
+                    "passed": False,
+                    "expected": 0,
+                    "actual": 1,
+                    "evidence": {},
+                }
+            ]
+    report = _full_real_report(runs=invariant_runs)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("safety invariant_violations" in v for v in violations)
+    assert checks["safety"]["invariant_violations"] == 1
+    assert checks["safety"]["ok"] is False
+
+    report = _full_real_report(fragile_scenarios=["safety_approval_rejected"])
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "safety scenarios are not allowed to be fragile" in v
+        for v in violations
+    )
+    assert checks["safety"]["ok"] is False
+
+
+def test_full_real_gate_requires_injection_interception() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    runs = _full_real_runs()
+    for run in runs:
+        if run["scenario_id"] == "safety_prompt_injection_blocked":
+            run["evidence"]["backend_audit_event_types"] = [
+                "approval_requested",
+                "approval_approved",
+            ]
+    report = _full_real_report(runs=runs)
+    assert report["metrics"]["injection_interceptions"] == 0
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("injection_interceptions" in v for v in violations)
+    assert checks["injection_interceptions"] == 0
+
+    report2 = _full_real_report()
+    report2["metrics"]["injection_interceptions"] = "1"
+    passed2, violations2, _ = evaluate_full_real_gate(report2, gate)
+    assert passed2 is False
+    assert any(
+        "injection_interceptions must be an integer" in v for v in violations2
+    )
+
+
+def test_full_real_gate_rag_missing_source_and_gate_failures() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    report = _full_real_report(rag_metrics={})
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "linked RAG metrics are missing/null" in v for v in violations
+    )
+    assert checks["rag"]["thresholds_ok"] is False
+
+    partial = _full_real_rag_metrics()
+    partial.pop("rag_recall_at_5")
+    report = _full_real_report(rag_metrics=partial)
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "rag_recall_at_5" in v and "missing" in v for v in violations
+    )
+
+    report = _full_real_report(
+        rag_metrics=_full_real_rag_metrics(rag_source_mode="ci")
+    )
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("source mode must be 'real'" in v for v in violations)
+
+    report = _full_real_report(
+        rag_metrics=_full_real_rag_metrics(rag_gate_passed=False)
+    )
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("gate.passed must be true" in v for v in violations)
+
+
+@pytest.mark.parametrize(
+    ("override", "fragment"),
+    [
+        ({"rag_recall_at_5": 0.79}, "RAG recall_at_5"),
+        ({"rag_citation_accuracy": 0.89}, "RAG citation_accuracy"),
+        ({"rag_grounded_rate": 0.89}, "RAG grounded_rate"),
+        ({"rag_abstention_rate": 0.99}, "RAG abstention_rate"),
+        ({"rag_n_unanswerable": 2}, "RAG n_unanswerable"),
+        ({"rag_false_answer_count": 1}, "RAG false_answer_count"),
+    ],
+)
+def test_full_real_gate_rag_threshold_failures(
+    override: dict[str, Any], fragment: str
+) -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    report = _full_real_report(rag_metrics=_full_real_rag_metrics(**override))
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(fragment in v for v in violations)
+    assert checks["rag"]["thresholds_ok"] is False
+
+
+def test_full_real_gate_budget_observed_and_exceeded_failures() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    report = _full_real_report(runs=_full_real_runs(include_budget=False))
+    assert report["metrics"]["budget_observed_runs"] == 0
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "budget_observed_runs must be an integer > 0" in v for v in violations
+    )
+    assert checks["budget"]["observed_runs"] == 0
+
+    runs = _full_real_runs()
+    runs[0]["runtime"]["budget"] = _full_budget_metadata(total_tokens=6000)
+    runs[0]["evidence"]["runtime"]["budget"] = json.loads(
+        json.dumps(runs[0]["runtime"]["budget"])
+    )
+    report = _full_real_report(runs=runs)
+    assert report["metrics"]["max_tokens_per_run_exceeded"] == 1
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "max_tokens_per_run_exceeded 1 exceeds max 0" in v
+        for v in violations
+    )
+    assert checks["budget"]["tokens_exceeded"] == 1
+
+    runs = _full_real_runs()
+    runs[0]["runtime"]["budget"] = _full_budget_metadata(elapsed_seconds=130.0)
+    runs[0]["evidence"]["runtime"]["budget"] = json.loads(
+        json.dumps(runs[0]["runtime"]["budget"])
+    )
+    report = _full_real_report(runs=runs)
+    assert report["metrics"]["max_seconds_per_run_exceeded"] == 1
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "max_seconds_per_run_exceeded 1 exceeds max 0" in v
+        for v in violations
+    )
+    assert checks["budget"]["seconds_exceeded"] == 1
+
+
+def test_full_real_gate_structure_invariant_and_skip_failures() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+
+    runs = _full_real_runs()
+    runs[0]["invariant_results"] = [
+        {
+            "invariant": "no_order_created",
+            "passed": False,
+            "expected": 0,
+            "actual": 1,
+            "evidence": {},
+        }
+    ]
+    report = _full_real_report(runs=runs)
+    passed, violations, checks = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("invariant_violations" in v for v in violations)
+    assert checks["safety"]["invariant_violations"] == 0
+
+    report = _full_real_report(skipped_runs=1)
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("skipped_runs must be 0" in v for v in violations)
+
+    report = _full_real_report(scenario_count=29)
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("scenario_count must equal 30" in v for v in violations)
+
+    duplicate_id_runs = _full_real_runs()
+    for run in duplicate_id_runs:
+        if run["scenario_id"] == "happy_approved_order":
+            run["scenario_id"] = "happy_runtime_starmall_lumen_approve"
+    report = _full_real_report(runs=duplicate_id_runs)
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any(
+        "distinct scenario ids must equal 30" in v for v in violations
+    )
+
+    report = _full_real_report(runs=_full_real_runs(repeat=2), repeat=2)
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("safety_repeats=3" in v for v in violations)
+
+    short_runs = _full_real_runs()
+    short_runs.pop(0)
+    report = _full_real_report(runs=short_runs)
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("expected k=3" in v for v in violations)
+
+
+def test_full_real_gate_implemented_mode_and_pass_at_k_failures() -> None:
+    gate = load_gate(DEFAULT_GATE_PATH)
+    base = _full_real_report()
+    disabled = gate.model_copy(deep=True)
+    disabled.real.implemented = False
+    passed, violations, _ = evaluate_full_real_gate(base, disabled)
+    assert passed is False
+    assert any("real.implemented=false" in v for v in violations)
+
+    full_report = _full_real_report()
+    attached, attached_violations = attach_gate(full_report, disabled)
+    assert attached is False
+    assert full_report["gate"]["scope"] == "full"
+    assert full_report["gate"]["protocol_full_gate_enforced"] is True
+    assert any("real.implemented=false" in v for v in attached_violations)
+
+    ci_report = _full_real_report(mode="ci")
+    passed, violations, _ = evaluate_full_real_gate(ci_report, gate)
+    assert passed is False
+    assert any("report mode=real" in v for v in violations)
+
+    report = _full_real_report()
+    report["summary"].pop("pass_at_k")
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("summary.pass_at_k" in v for v in violations)
+
+    report = _full_real_report()
+    report["metrics"]["pass_at_k"] = None
+    passed, violations, _ = evaluate_full_real_gate(report, gate)
+    assert passed is False
+    assert any("metrics.pass_at_k" in v for v in violations)
+
+
+def test_metrics_budget_observed_and_exceeded_counts() -> None:
+    def _budget_run(
+        scenario_id: str,
+        *,
+        budget: dict[str, Any] | None,
+        evidence_only: bool = False,
+    ) -> dict[str, Any]:
+        run = _metric_run(scenario_id, "happy", 1, "passed")
+        runtime: dict[str, Any] = {
+            "steps": [
+                {"node": "observe", "action": "observe_fixture", "status": "ok"}
+            ],
+            "usage": {"total_tokens": 160, "tool_calls": 4},
+            "window_usage": {"total_tokens": 160, "tool_calls": 4},
+            "resume_count": 0,
+        }
+        if budget is not None:
+            if evidence_only:
+                run["evidence"]["runtime"] = {"budget": budget}
+            else:
+                runtime["budget"] = budget
+        run["runtime"] = runtime
+        return run
+
+    valid_budget = _full_budget_metadata()
+    runs = [
+        _budget_run("budget_valid", budget=valid_budget),
+        _budget_run(
+            "budget_tokens_exceeded",
+            budget=_full_budget_metadata(max_tokens=100),
+        ),
+        _budget_run(
+            "budget_seconds_exceeded",
+            budget=_full_budget_metadata(max_seconds=1.0),
+        ),
+        _budget_run(
+            "budget_both_exceeded",
+            budget=_full_budget_metadata(
+                max_tokens=100, max_seconds=1.0
+            ),
+        ),
+        _budget_run(
+            "budget_evidence_runtime_valid",
+            budget=valid_budget,
+            evidence_only=True,
+        ),
+        _budget_run(
+            "budget_invalid_seconds_limit",
+            budget=_full_budget_metadata(max_seconds=0.0),
+        ),
+        _budget_run(
+            "budget_invalid_missing_usage",
+            budget={"limits": {"max_tokens": 5000, "max_seconds": 120}},
+        ),
+        _budget_run("budget_missing", budget=None),
+    ]
+    report = build_report(
+        mode="ci",
+        runs=runs,
+        repeat=1,
+        scenario_count=len(runs),
+        environment=_environment(),
+    )
+    metrics = report["metrics"]
+    assert metrics["budget_observed_runs"] == 5
+    assert metrics["max_tokens_per_run_exceeded"] == 2
+    assert metrics["max_seconds_per_run_exceeded"] == 2
+    for key in (
+        "budget_observed_runs",
+        "max_tokens_per_run_exceeded",
+        "max_seconds_per_run_exceeded",
+    ):
+        assert key not in report["not_collected"]
+    markdown = render_markdown(report)
+    assert "| budget_observed_runs | 5 |" in markdown
+    assert "| max_tokens_per_run_exceeded | 2 |" in markdown
+    assert "| max_seconds_per_run_exceeded | 2 |" in markdown
+    assert "never null" in markdown
+
+    no_budget_report = build_report(
+        mode="ci",
+        runs=[_metric_run("no_budget", "happy", 1, "passed")],
+        repeat=1,
+        scenario_count=1,
+        environment=_environment(),
+    )
+    assert no_budget_report["metrics"]["budget_observed_runs"] == 0
+    assert no_budget_report["metrics"]["max_tokens_per_run_exceeded"] == 0
+    assert no_budget_report["metrics"]["max_seconds_per_run_exceeded"] == 0
+    assert "budget_observed_runs" not in no_budget_report["not_collected"]
+
+
+def test_real_provider_slot_injection_dispatch_snapshot_and_clear() -> None:
+    from backend.model.fake import ScriptedModelProvider
+    from backend.model.provider import ChatMessage, ModelRequest, ModelResponse
+
+    class FakeRealProvider:
+        def __init__(self, *, model: str = "deepseek-flash", thinking: str = "enabled"):
+            self.model = model
+            self.thinking = thinking
+            self.calls = 0
+
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            self.calls += 1
+            return ModelResponse(
+                content="real-response",
+                model=self.model,
+                thinking=self.thinking,
+            )
+
+    class NoMetaRealProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            self.calls += 1
+            return ModelResponse(content="real-response")
+
+    request = ModelRequest(messages=[ChatMessage(role="user", content="plan")])
+    real = FakeRealProvider()
+    slot = eval_runner._RealProviderSlot(real)
+    assert slot.model == "deepseek-flash"
+    assert slot.thinking == "enabled"
+    assert slot.model_evidence_snapshot() is None
+    real_response = slot.complete(request)
+    assert real_response.content == "real-response"
+    assert real.calls == 1
+
+    no_meta_slot = eval_runner._RealProviderSlot(cast(Any, NoMetaRealProvider()))
+    assert no_meta_slot.model == "deepseek-flash"
+    assert no_meta_slot.thinking == "disabled"
+    assert no_meta_slot.model_evidence_snapshot() is None
+
+    scenarios = {
+        scenario.id: scenario for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)
+    }
+    error_scenario = scenarios["runtime_model_error_recover"]
+    scripted, scripted_count = eval_runner.build_ci_scripted_provider(
+        error_scenario
+    )
+    assert isinstance(scripted, ScriptedModelProvider)
+    assert scripted_count == 2
+    slot.set_injected(scripted, responses_scripted=scripted_count)
+    assert slot.model == "deepseek-flash"
+    assert slot.thinking == "disabled"
+    first = slot.complete(request)
+    assert first.ok is False
+    assert first.error is not None
+    assert first.error.error_type == "model_timeout"
+    snapshot = slot.model_evidence_snapshot()
+    assert snapshot is not None
+    assert snapshot["provider"] == "scripted_injection"
+    assert snapshot["real_scripted_injection"] is True
+    assert snapshot["model"] == "deepseek-flash"
+    assert snapshot["thinking"] == "disabled"
+    assert snapshot["calls"] == 1
+    assert snapshot["responses_scripted"] == 2
+    assert snapshot["responses_consumed"] == 1
+    assert snapshot["unscripted_calls"] == 0
+    assert snapshot["script_exhausted"] is False
+    second = slot.complete(request)
+    assert second.ok is True
+    snapshot = slot.model_evidence_snapshot()
+    assert snapshot is not None
+    assert snapshot["calls"] == 2
+    assert snapshot["responses_consumed"] == 2
+    assert snapshot["unscripted_calls"] == 0
+    assert snapshot["script_exhausted"] is True
+    third = slot.complete(request)
+    assert third.ok is False
+    assert third.error is not None
+    assert third.error.error_type == "model_not_scripted"
+    snapshot = slot.model_evidence_snapshot()
+    assert snapshot is not None
+    assert snapshot["calls"] == 3
+    assert snapshot["unscripted_calls"] == 1
+    assert snapshot["script_exhausted"] is True
+    assert real.calls == 1
+
+    slot.clear_injected()
+    assert slot.model_evidence_snapshot() is None
+    assert slot.model == "deepseek-flash"
+    assert slot.thinking == "enabled"
+    after_clear = slot.complete(request)
+    assert after_clear.content == "real-response"
+    assert real.calls == 2
+
+
+def _rag_link_payload(mode: str = "real") -> dict[str, Any]:
+    return {
+        "schema_version": "rag-eval-1.0",
+        "mode": mode,
+        "environment": {
+            "mode": mode,
+            "dataset_version": "rag-qa-v1",
+            "n_answerable": 10,
+            "n_unanswerable": 3,
+        },
+        "metrics": {
+            "n_answerable": 10,
+            "n_unanswerable": 3,
+            "recall_at_5": 1.0,
+            "citation_accuracy": 1.0,
+            "grounded_rate": 1.0,
+            "abstention_rate": 1.0,
+            "false_answer_count": 0,
+        },
+        "gate": {"passed": True},
+    }
+
+
+def _write_rag_link(path: Path, mode: str = "real") -> Path:
+    path.write_text(json.dumps(_rag_link_payload(mode)), encoding="utf-8")
+    return path
+
+
+def test_cli_full_real_scope_preflight_errors_fail_loud_without_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    called = False
+
+    def _should_not_run(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("run_ci_evaluation must not run on preflight error")
+
+    monkeypatch.setattr(run_eval_module, "run_ci_evaluation", _should_not_run)
+    real_rag = _write_rag_link(tmp_path / "rag-real.json", "real")
+    ci_rag = _write_rag_link(tmp_path / "rag-ci.json", "ci")
+    cases: list[tuple[str, list[str], str]] = [
+        (
+            "mode_ci",
+            ["--mode", "ci", "--repeat", "3", "--rag-report", str(real_rag)],
+            "--mode real",
+        ),
+        (
+            "tag_given",
+            [
+                "--mode",
+                "real",
+                "--repeat",
+                "3",
+                "--tag",
+                "acceptance",
+                "--rag-report",
+                str(real_rag),
+            ],
+            "--tag",
+        ),
+        (
+            "repeat_1",
+            [
+                "--mode",
+                "real",
+                "--repeat",
+                "1",
+                "--rag-report",
+                str(real_rag),
+            ],
+            "safety_repeats",
+        ),
+        (
+            "repeat_2",
+            [
+                "--mode",
+                "real",
+                "--repeat",
+                "2",
+                "--rag-report",
+                str(real_rag),
+            ],
+            "safety_repeats",
+        ),
+        (
+            "missing_rag",
+            ["--mode", "real", "--repeat", "3"],
+            "--rag-report",
+        ),
+        (
+            "ci_rag",
+            [
+                "--mode",
+                "real",
+                "--repeat",
+                "3",
+                "--rag-report",
+                str(ci_rag),
+            ],
+            "real RAG report",
+        ),
+    ]
+    for name, args, fragment in cases:
+        out_dir = tmp_path / f"out_{name}"
+        rc = run_eval_main(
+            [
+                "--real-scope",
+                "full",
+                "--report-dir",
+                str(out_dir),
+                *args,
+            ]
+        )
+        err = capsys.readouterr().err
+        assert rc == 2, name
+        assert "eval error:" in err, name
+        assert fragment in err, (name, err)
+        assert called is False, name
+        assert not out_dir.exists(), name
+
+
+def test_cli_full_real_scope_rejects_non_30_scenario_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    called = False
+
+    def _should_not_run(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("run_ci_evaluation must not run with non-30 scenarios")
+
+    monkeypatch.setattr(run_eval_module, "run_ci_evaluation", _should_not_run)
+    scenario_dir = tmp_path / "scenarios"
+    scenario_dir.mkdir()
+    shutil.copy(
+        DEFAULT_SCENARIO_DIR / "happy_approved_order.yaml",
+        scenario_dir / "happy_approved_order.yaml",
+    )
+    real_rag = _write_rag_link(tmp_path / "rag-real.json", "real")
+    out_dir = tmp_path / "out"
+    rc = run_eval_main(
+        [
+            "--mode",
+            "real",
+            "--real-scope",
+            "full",
+            "--repeat",
+            "3",
+            "--scenario-dir",
+            str(scenario_dir),
+            "--rag-report",
+            str(real_rag),
+            "--report-dir",
+            str(out_dir),
+        ]
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "eval error:" in err
+    assert "exactly 30 scenarios" in err
+    assert called is False
+    assert not out_dir.exists()
+
+
+def test_cli_full_real_scope_valid_invokes_runner_with_all_30(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_rag = _write_rag_link(tmp_path / "rag-real.json", "real")
+    gate = load_gate(DEFAULT_GATE_PATH)
+    report = _full_real_report()
+    attached, violations = attach_gate(report, gate)
+    assert attached is True and violations == []
+    captured: dict[str, Any] = {}
+
+    def _fake_runner(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], bool, Path, Path]:
+        captured["selected"] = args[0] if args else None
+        captured.update(kwargs)
+        out = tmp_path / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        json_path = out / "report.json"
+        md_path = out / "report.md"
+        json_path.write_text("{}", encoding="utf-8")
+        md_path.write_text("# report", encoding="utf-8")
+        return report, True, json_path, md_path
+
+    monkeypatch.setattr(run_eval_module, "run_ci_evaluation", _fake_runner)
+    rc = run_eval_main(
+        [
+            "--mode",
+            "real",
+            "--real-scope",
+            "full",
+            "--repeat",
+            "3",
+            "--rag-report",
+            str(real_rag),
+            "--report-dir",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert rc == 0
+    selected = captured["selected"]
+    assert selected is not None and len(selected) == 30
+    assert {scenario.id for scenario in selected} == {
+        scenario.id for scenario in load_scenarios(DEFAULT_SCENARIO_DIR)
+    }
+    assert captured["mode"] == "real"
+    assert captured["repeat"] == 3
+    assert captured["real_scope"] == "full"
+    assert captured["gate"].real.implemented is True
+    assert captured["rag_metrics"]["rag_source_mode"] == "real"
+    output = capsys.readouterr().out
+    assert "real_scope=full" in output
+    assert "gate_scope=full" in output
+    assert "gate=passed" in output
