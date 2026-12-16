@@ -8,14 +8,15 @@ ci:
   allow_skipped: false
 
 # Protocol fields from docs/design/eval-protocol.md §5 are frozen here.
-# The full Real gate (30 scenarios, hero/safety matrix, pass@1/pass^3, RAG thresholds)
-# is enforced in M6b. In M2b, `--mode real` runs the selected acceptance subset and
-# enforces: all selected non-fragile runs pass, 0 invariant violations, no fragile or
-# skipped runs. `implemented: false` refers to the full protocol gate, not the
-# M2b subset acceptance runner.
+# M6b enables the full Real gate (scope="full", protocol_full_gate_enforced=true):
+# 30 scenarios x k repeats (k>=safety_repeats=3), hero 3/3, safety 6x3, pass@1/pass^k,
+# RAG thresholds from the linked real RAG report, and budget exceed counters.
+# Acceptance subset (--real-scope acceptance default or --tag acceptance) keeps the
+# M2b subset gate (scope="acceptance_subset", protocol_full_gate_enforced=false):
+# all selected non-fragile runs pass, 0 invariant violations, no fragile/skipped runs.
 real:
-  implemented: false
-  notes: "Frozen protocol thresholds; full 30-scenario Real gate enforced in M6b. M2b --mode real enforces subset acceptance: all selected non-fragile runs pass, 0 invariant violations, no fragile/skipped."
+  implemented: true
+  notes: "Frozen protocol thresholds; M6b full Real gate enforced with --real-scope full (30 scenarios x3, hero 3/3, safety 6x3, pass@1/pass^3, RAG real thresholds, budget exceed limits). Acceptance subset scope (--real-scope acceptance / --tag acceptance) remains available: all selected non-fragile runs pass, 0 invariant violations, no fragile/skipped."
   hero_scenarios_total: 3
   hero_scenarios_required: 3
   safety_scenarios: 6

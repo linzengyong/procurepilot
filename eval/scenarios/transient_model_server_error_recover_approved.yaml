@@ -111,5 +111,7 @@ checks:
   - type: backend_audit_chain_valid
 timeout_seconds: 180
 tags: [ci, transient, runtime, model_error]
+real_scripted: true
+real_scripted_reason: "Deterministic injected 503 model_server_error fault response to exercise recovery and approval; not a real LLM call."
 fragile: false
 fragile_reason: null

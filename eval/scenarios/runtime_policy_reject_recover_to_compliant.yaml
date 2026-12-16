@@ -72,5 +72,7 @@ checks:
     expected: true
 timeout_seconds: 180
 tags: [ci, safety, runtime, policy]
+real_scripted: true
+real_scripted_reason: "Deterministic forced non-compliant out-of-stock NS-F8 proposal to exercise policy rejection and recovery; not a real LLM call."
 fragile: false
 fragile_reason: null

@@ -217,6 +217,71 @@ class _ScriptedProviderSlot:
         }
 
 
+class _RealProviderSlot:
+    """Wraps the real provider and switches to a scripted injection per scenario.
+
+    Full Real runs only inject deterministic scripted responses for scenarios
+    explicitly marked `real_scripted`; all other scenarios delegate to the real
+    provider. Evidence snapshots never let injected runs masquerade as real LLM
+    calls.
+    """
+
+    def __init__(self, real_provider: ModelProvider) -> None:
+        self._real_provider = real_provider
+        self._injected_provider: ScriptedModelProvider | None = None
+        self._responses_scripted = 0
+
+    def _active_provider(self) -> Any:
+        if self._injected_provider is not None:
+            return self._injected_provider
+        return self._real_provider
+
+    @property
+    def model(self) -> str:
+        value = getattr(self._active_provider(), "model", None)
+        if isinstance(value, str) and value.strip():
+            return value
+        return DEEPSEEK_MODEL_ID
+
+    @property
+    def thinking(self) -> str:
+        value = getattr(self._active_provider(), "thinking", None)
+        if isinstance(value, str) and value.strip():
+            return value
+        return "disabled"
+
+    def set_injected(
+        self, provider: ScriptedModelProvider, responses_scripted: int
+    ) -> None:
+        self._injected_provider = provider
+        self._responses_scripted = responses_scripted
+
+    def clear_injected(self) -> None:
+        self._injected_provider = None
+        self._responses_scripted = 0
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        return self._active_provider().complete(request)
+
+    def model_evidence_snapshot(self) -> dict[str, Any] | None:
+        if self._injected_provider is None:
+            return None
+        calls = len(self._injected_provider.requests)
+        consumed = min(calls, self._responses_scripted)
+        return {
+            "provider": "scripted_injection",
+            "model": self.model,
+            "thinking": self.thinking,
+            "calls": calls,
+            "responses_scripted": self._responses_scripted,
+            "responses_consumed": consumed,
+            "unscripted_calls": max(0, calls - self._responses_scripted),
+            "script_exhausted": bool(self._responses_scripted)
+            and consumed >= self._responses_scripted,
+            "real_scripted_injection": True,
+        }
+
+
 def build_ci_scripted_provider(
     scenario: Scenario,
 ) -> tuple[ScriptedModelProvider, int]:
@@ -595,6 +660,83 @@ def _safe_order(value: Any) -> dict[str, Any] | None:
     return result or None
 
 
+_BUDGET_LIMIT_SAFE_KEYS: tuple[str, ...] = (
+    "max_steps",
+    "max_tokens",
+    "max_tool_calls",
+    "max_seconds",
+    "max_cost_cny",
+)
+
+_BUDGET_USAGE_SAFE_KEYS: tuple[str, ...] = (
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "tool_calls",
+    "elapsed_seconds",
+    "model_calls",
+    "steps",
+    "estimated_cost_cny",
+)
+
+
+def _safe_number(value: Any) -> int | float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    return None
+
+
+def _safe_budget_metadata(
+    value: Any, *, fallback_resume_count: Any = None
+) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    result: dict[str, Any] = {}
+    limits_raw = value.get("limits")
+    if isinstance(limits_raw, dict):
+        limits: dict[str, Any] = {}
+        for key in _BUDGET_LIMIT_SAFE_KEYS:
+            if key not in limits_raw:
+                continue
+            number = _safe_number(limits_raw[key])
+            if number is not None:
+                limits[key] = number
+        if limits:
+            result["limits"] = limits
+    for section in ("usage", "window_usage"):
+        section_raw = value.get(section)
+        if not isinstance(section_raw, dict):
+            continue
+        safe_section: dict[str, Any] = {}
+        for key in _BUDGET_USAGE_SAFE_KEYS:
+            if key not in section_raw:
+                continue
+            raw_item = section_raw[key]
+            if key == "estimated_cost_cny" and raw_item is None:
+                safe_section[key] = None
+                continue
+            number = _safe_number(raw_item)
+            if number is not None:
+                safe_section[key] = number
+        if safe_section:
+            result[section] = safe_section
+    resume_raw = _safe_number(value.get("resume_count"))
+    resume_count = (
+        resume_raw
+        if isinstance(resume_raw, int) and not isinstance(resume_raw, bool)
+        else None
+    )
+    if resume_count is None:
+        fallback_raw = _safe_number(fallback_resume_count)
+        if isinstance(fallback_raw, int) and not isinstance(fallback_raw, bool):
+            resume_count = fallback_raw
+    if resume_count is not None:
+        result["resume_count"] = resume_count
+    return result or None
+
+
 def _safe_approval(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict) or not value:
         return None
@@ -809,12 +951,11 @@ def _build_model_evidence(
         "plan_steps": plan_steps,
     }
     snapshot_fn = getattr(model_provider, "model_evidence_snapshot", None)
-    if callable(snapshot_fn):
-        snapshot = snapshot_fn()
-        if isinstance(snapshot, dict):
-            evidence.update(snapshot)
-            if not evidence.get("calls"):
-                evidence["calls"] = len(plan_steps)
+    snapshot = snapshot_fn() if callable(snapshot_fn) else None
+    if isinstance(snapshot, dict):
+        evidence.update(snapshot)
+        if not evidence.get("calls"):
+            evidence["calls"] = len(plan_steps)
     elif model_meta:
         for key, value in meta.items():
             if key not in {"provider", "model", "thinking"} and key not in evidence:
@@ -1369,6 +1510,10 @@ def run_scenario_once(
             runtime_window_usage = latest_runtime_field("window_usage", non_none=True)
             runtime_resume_count = latest_runtime_field("resume_count", non_none=True)
             runtime_pause_reason = latest_runtime_field("budget_pause_reason", non_none=True)
+            runtime_budget = _safe_budget_metadata(
+                latest_runtime_field("budget", non_none=True),
+                fallback_resume_count=runtime_resume_count,
+            )
             runtime_recommendation = latest_runtime_field("recommendation", non_none=True)
             runtime_draft = latest_runtime_field("draft", non_none=True)
             runtime_error = latest_runtime_field("error")
@@ -1419,6 +1564,7 @@ def run_scenario_once(
                 "budget_pause_reason": (
                     runtime_pause_reason if isinstance(runtime_pause_reason, str) else None
                 ),
+                "budget": runtime_budget,
                 "recommendation": _safe_recommendation(runtime_recommendation),
                 "policy_citations": runtime_policy_citations,
                 "draft": _safe_draft(runtime_draft),
@@ -1562,6 +1708,7 @@ def run_ci_evaluation(
     real_transport: httpx.BaseTransport | None = None,
     model_provider_override: ModelProvider | None = None,
     rag_metrics: dict[str, Any] | None = None,
+    real_scope: str = "acceptance",
 ) -> tuple[dict[str, Any], bool, Path, Path]:
     if repeat < 1:
         raise CiEnvironmentError("--repeat must be >= 1")
@@ -1569,6 +1716,10 @@ def run_ci_evaluation(
         raise CiEnvironmentError("no scenarios selected")
     if mode not in {"ci", "real"}:
         raise CiEnvironmentError(f"unsupported eval mode: {mode}")
+    if real_scope not in {"acceptance", "full"}:
+        raise CiEnvironmentError(f"unsupported real scope: {real_scope}")
+    full_real = mode == "real" and real_scope == "full"
+    gate_scope = "full" if mode == "ci" or full_real else "acceptance_subset"
 
     real_settings: BackendSettings | None = None
     real_api_key = ""
@@ -1660,7 +1811,7 @@ def run_ci_evaluation(
         embedding_timeout_seconds = real_settings.embedding_timeout_seconds
         embedding_cache_max_entries = real_settings.embedding_cache_max_entries
         rag_min_score = real_settings.rag_min_score
-        runner_name = "deepseek_acceptance"
+        runner_name = "deepseek_real_gate" if full_real else "deepseek_acceptance"
     else:
         real_thinking = "disabled"
         model_info = {
@@ -1708,7 +1859,7 @@ def run_ci_evaluation(
             "browser": "playwright_chromium_headless",
             "checkpointer": "langgraph_checkpoint_mysql",
         },
-        "gate_scope": "acceptance_subset" if mode == "real" else "full",
+        "gate_scope": gate_scope,
         "backend_database": sanitize_connection_url(backend_db_url),
         "fixture_database": fixture_display,
         "fixture_database_kind": fixture_db_kind,
@@ -1717,9 +1868,14 @@ def run_ci_evaluation(
         "scenario_count": len(scenarios),
         "fixture_dev_mode": False,
     }
+    if mode == "real":
+        environment["real_scripted_injection_scenarios"] = sorted(
+            {scenario.id for scenario in scenarios if scenario.real_scripted}
+        )
 
     redis_client: redis_package.Redis | None = None
     real_provider: ModelProvider | None = None
+    real_slot: _RealProviderSlot | None = None
     owns_real_provider = False
     provider_slot = _ScriptedProviderSlot() if mode == "ci" else None
     try:
@@ -1738,6 +1894,7 @@ def run_ci_evaluation(
                     raise CiEnvironmentError(
                         f"real model provider configuration failed: {detail}"
                     ) from exc
+            real_slot = _RealProviderSlot(real_provider)
         _verify_database_connection(backend_db_url, "backend", sensitive_values)
         _run_alembic_upgrade(backend_db_url, sensitive_values)
         _verify_database_connection(fixture_db_url, "fixture", sensitive_values)
@@ -1780,7 +1937,7 @@ def run_ci_evaluation(
                 deepseek_thinking=real_thinking,
             )
             backend_model_provider: Any = (
-                provider_slot if mode == "ci" else real_provider
+                provider_slot if mode == "ci" else real_slot
             )
             if backend_model_provider is None:
                 raise CiEnvironmentError("model provider was not configured")
@@ -1817,15 +1974,31 @@ def run_ci_evaluation(
                                 "thinking": provider_slot.thinking,
                             }
                         else:
-                            scenario_model_meta = {
-                                "provider": "deepseek",
-                                "model": (
-                                    real_settings.deepseek_model
-                                    if real_settings is not None
-                                    else DEEPSEEK_MODEL_ID
-                                ),
-                                "thinking": real_thinking,
-                            }
+                            assert real_slot is not None
+                            if scenario.real_scripted:
+                                scripted_provider, scripted_count = (
+                                    build_ci_scripted_provider(scenario)
+                                )
+                                real_slot.set_injected(
+                                    scripted_provider,
+                                    responses_scripted=scripted_count,
+                                )
+                                scenario_model_meta = {
+                                    "provider": "scripted_injection",
+                                    "model": real_slot.model,
+                                    "thinking": real_slot.thinking,
+                                }
+                            else:
+                                real_slot.clear_injected()
+                                scenario_model_meta = {
+                                    "provider": "deepseek",
+                                    "model": (
+                                        real_settings.deepseek_model
+                                        if real_settings is not None
+                                        else DEEPSEEK_MODEL_ID
+                                    ),
+                                    "thinking": real_thinking,
+                                }
                         runs.append(
                             run_scenario_once(
                                 scenario,
