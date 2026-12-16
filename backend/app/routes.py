@@ -1,12 +1,14 @@
+from concurrent.futures import Executor
 from typing import Annotated, Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Query
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Header, Query
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.app.config import Settings
 from backend.app.demo_auth import DemoUser, get_demo_user, require_role
 from backend.app.errors import AppError
+from backend.app.eval_summary import build_eval_summary
 from backend.app.runtime_service import AgentRuntimeService
 from backend.app.schemas import (
     AgentResumeRequest,
@@ -16,6 +18,11 @@ from backend.app.schemas import (
     RejectRequest,
 )
 from backend.app.service import ProcurementService
+from backend.app.sse import (
+    parse_last_event_id,
+    run_event_stream,
+)
+from backend.app.sse import run_exists as sse_run_exists
 from backend.integrations.events import AutomationEventSink, emit_event_sync, make_event
 from backend.model.embedding import EmbeddingError
 from backend.rag.errors import RagError
@@ -28,6 +35,7 @@ def create_router(
     runtime_service: AgentRuntimeService | None = None,
     event_sink: AutomationEventSink | None = None,
     policy_qa_service: PolicyQAService | None = None,
+    run_executor: Executor | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -57,6 +65,54 @@ def create_router(
             "agent_run", user.username, settings.rate_limit_create_run_max
         )
         return runtime_service.create_agent_run(user=user, payload=payload)
+
+    @router.post("/api/agent/runs/async")
+    def create_agent_run_async(
+        payload: AgentRunRequest,
+        user: Annotated[DemoUser, Depends(require_role("employee"))],
+    ) -> JSONResponse:
+        if runtime_service is None:
+            raise RuntimeError("agent runtime service is not configured")
+        if run_executor is None:
+            raise RuntimeError("background run executor is not configured")
+        service.enforce_rate_limit(
+            "agent_run", user.username, settings.rate_limit_create_run_max
+        )
+        body = runtime_service.start_agent_run_async(
+            user=user, payload=payload, executor=run_executor
+        )
+        return JSONResponse(status_code=202, content=body)
+
+    @router.get("/api/runs/{run_id}/events")
+    async def stream_run_events(
+        run_id: str,
+        _user: Annotated[DemoUser, Depends(get_demo_user)],
+        last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+    ) -> StreamingResponse:
+        parsed_last_event_id = parse_last_event_id(last_event_id)
+        if not sse_run_exists(service.session_factory, run_id):
+            raise AppError(
+                404,
+                "run_not_found",
+                f"run {run_id} was not found",
+                suggested_fix="check run_id",
+            )
+        stream = run_event_stream(
+            session_factory=service.session_factory,
+            run_id=run_id,
+            last_event_id=parsed_last_event_id,
+            poll_interval=settings.sse_poll_interval_seconds,
+            heartbeat_interval=settings.sse_heartbeat_interval_seconds,
+            max_stream_seconds=settings.sse_max_stream_seconds,
+        )
+        return StreamingResponse(
+            stream,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @router.post("/api/agent/runs/{run_id}/resume")
     def resume_agent_run(
@@ -189,6 +245,15 @@ def create_router(
         _user: Annotated[DemoUser, Depends(get_demo_user)],
     ) -> dict[str, Any]:
         return service.verify_audit()
+
+    @router.get("/api/eval/summary")
+    def eval_summary(
+        _user: Annotated[DemoUser, Depends(get_demo_user)],
+    ) -> JSONResponse:
+        return JSONResponse(
+            content=build_eval_summary(settings),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.post("/api/rag/policy/query")
     def policy_query(

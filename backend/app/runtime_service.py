@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Executor, Future, wait
 from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
@@ -82,6 +84,7 @@ class AgentRuntimeService:
         browser_session_factory: BrowserSessionFactory | None = None,
         model_call_layer: ModelCallLayer | None = None,
         policy_qa_service: PolicyQAService | None = None,
+        background_runner: Callable[[str, str, dict[str, Any]], Any] | None = None,
     ) -> None:
         self.settings = settings
         self.engine = engine
@@ -90,6 +93,9 @@ class AgentRuntimeService:
         self.model_provider = model_provider
         self.model_call_layer = model_call_layer
         self.policy_qa_service = policy_qa_service
+        self.background_runner = background_runner
+        self._background_lock = threading.Lock()
+        self._background_futures: set[Future[Any]] = set()
         self.event_sink = event_sink
         self.checkpointer = checkpointer
         self.clock = clock or time.time
@@ -1038,7 +1044,7 @@ class AgentRuntimeService:
                 pass
 
     # ---------------------------------------------------------------- API methods
-    def create_agent_run(
+    def _prepare_agent_run(
         self, *, user: DemoUser, payload: AgentRunRequest
     ) -> dict[str, Any]:
         limits = self._effective_limits(payload.budget)
@@ -1144,13 +1150,278 @@ class AgentRuntimeService:
             "paused_at": None,
             "policy_citations": [],
         }
-        final_state: dict[str, Any]
+        return {
+            "run_id": run_id,
+            "actor": actor,
+            "initial_state": initial_state,
+            "created_at": now,
+        }
+
+    def _execute_initial_state(
+        self,
+        run_id: str,
+        actor: str,
+        initial_state: dict[str, Any],
+    ) -> dict[str, Any]:
         try:
-            final_state = dict(self.runtime.invoke_initial(initial_state))
+            return dict(self.runtime.invoke_initial(initial_state))
         except Exception as exc:
             self._handle_runtime_exception(run_id, actor, exc)
-            final_state = self.runtime.get_thread_state(run_id) or {}
-        return self._build_response(run_id, final_state)
+            try:
+                return self.runtime.get_thread_state(run_id) or {}
+            except Exception:
+                return {}
+
+    def create_agent_run(
+        self, *, user: DemoUser, payload: AgentRunRequest
+    ) -> dict[str, Any]:
+        prepared = self._prepare_agent_run(user=user, payload=payload)
+        final_state = self._execute_initial_state(
+            prepared["run_id"], prepared["actor"], prepared["initial_state"]
+        )
+        return self._build_response(prepared["run_id"], final_state)
+
+    def execute_created_run(
+        self,
+        run_id: str,
+        actor: str,
+        initial_state: dict[str, Any],
+    ) -> None:
+        try:
+            self._execute_initial_state(run_id, actor, initial_state)
+            self._finalize_unfinished_background_run(run_id, actor)
+        except Exception as exc:
+            self._safe_mark_run_failed(
+                run_id,
+                actor,
+                error_type="background_worker_error",
+                message=f"background run failed unexpectedly ({type(exc).__name__})",
+            )
+
+    def _run_background_job(
+        self,
+        run_id: str,
+        actor: str,
+        initial_state: dict[str, Any],
+        runner: Callable[[str, str, dict[str, Any]], Any],
+    ) -> None:
+        try:
+            runner(run_id, actor, initial_state)
+        except Exception as exc:
+            self._safe_mark_run_failed(
+                run_id,
+                actor,
+                error_type="background_worker_error",
+                message=f"background run failed unexpectedly ({type(exc).__name__})",
+            )
+
+    def _discard_background_future(self, future: Future[Any]) -> None:
+        with self._background_lock:
+            self._background_futures.discard(future)
+
+    def start_agent_run_async(
+        self,
+        *,
+        user: DemoUser,
+        payload: AgentRunRequest,
+        executor: Executor,
+    ) -> dict[str, Any]:
+        prepared = self._prepare_agent_run(user=user, payload=payload)
+        run_id = str(prepared["run_id"])
+        actor = str(prepared["actor"])
+        initial_state: dict[str, Any] = prepared["initial_state"]
+        runner: Callable[[str, str, dict[str, Any]], Any] = (
+            self.background_runner or self.execute_created_run
+        )
+
+        def _job() -> None:
+            self._run_background_job(run_id, actor, initial_state, runner)
+
+        try:
+            future = executor.submit(_job)
+        except Exception:
+            self._safe_mark_run_failed(
+                run_id,
+                actor,
+                error_type="run_dispatch_failed",
+                message="background run dispatch failed; the run was marked failed",
+            )
+            run_summary = self._safe_run_summary(run_id)
+            body_extra: dict[str, Any] = (
+                {"run": run_summary} if run_summary is not None else {}
+            )
+            raise AppError(
+                503,
+                "run_dispatch_failed",
+                "async run dispatch failed; the run was marked failed",
+                retryable=True,
+                suggested_fix="retry creating the run",
+                extra={
+                    "run_id": run_id,
+                    "task_state": TaskState.FAILED.value,
+                    "run_status": "failed",
+                },
+                body_extra=body_extra,
+            ) from None
+        with self._background_lock:
+            self._background_futures.add(future)
+        future.add_done_callback(self._discard_background_future)
+        return {
+            "run_id": run_id,
+            "task_state": TaskState.PLANNING.value,
+            "run_status": "running",
+            "stop_reason": None,
+            "events_url": f"/api/runs/{run_id}/events",
+            "created_at": prepared["created_at"],
+        }
+
+    def _finalize_unfinished_background_run(self, run_id: str, actor: str) -> None:
+        try:
+            with self.session_factory() as session:
+                run = session.get(Run, run_id)
+                if run is None:
+                    return
+                state = run.task_state
+        except Exception:
+            return
+        if state not in {
+            TaskState.PLANNING.value,
+            TaskState.AWAITING_USER_CONFIRMATION.value,
+        }:
+            return
+        self._safe_mark_run_failed(
+            run_id,
+            actor,
+            error_type="runtime_internal_error",
+            message="background run finished without a terminal state",
+        )
+
+    def _safe_mark_run_failed(
+        self,
+        run_id: str,
+        actor: str,
+        *,
+        error_type: str,
+        message: str,
+    ) -> None:
+        safe_message = message[:300]
+        try:
+            state = self.runtime.get_thread_state(run_id) or {}
+        except Exception:
+            state = {}
+        try:
+            usage_raw = state.get("usage")
+            usage: dict[str, Any] = usage_raw if isinstance(usage_raw, dict) else {}
+            window_raw = state.get("window_usage")
+            window_usage: dict[str, Any] = (
+                window_raw if isinstance(window_raw, dict) else usage
+            )
+            limits_raw = state.get("budget_limits")
+            limits: dict[str, Any] = (
+                limits_raw
+                if isinstance(limits_raw, dict)
+                else self._effective_limits(None).model_dump()
+            )
+            recommendation_raw = state.get("recommendation")
+            recommendation: dict[str, Any] | None = (
+                recommendation_raw if isinstance(recommendation_raw, dict) else None
+            )
+            draft_raw = state.get("draft")
+            draft: dict[str, Any] | None = (
+                draft_raw if isinstance(draft_raw, dict) else None
+            )
+            approval_id_raw = state.get("approval_id")
+            approval_id: str | None = (
+                approval_id_raw if isinstance(approval_id_raw, str) else None
+            )
+            self.finalize_failed(
+                run_id,
+                error={
+                    "error_type": error_type,
+                    "message": safe_message,
+                    "retryable": False,
+                },
+                usage=usage,
+                window_usage=window_usage,
+                limits=limits,
+                resume_count=int(state.get("resume_count") or 0),
+                recommendation=recommendation,
+                draft=draft,
+                approval_id=approval_id,
+                actor=actor,
+            )
+            return
+        except Exception:
+            pass
+        # Fallback: never leave a background run permanently stuck in planning.
+        try:
+            with self._write_session() as session:
+                run = session.get(Run, run_id)
+                if run is None:
+                    return
+                if run.task_state not in {
+                    TaskState.PLANNING.value,
+                    TaskState.AWAITING_USER_CONFIRMATION.value,
+                }:
+                    return
+                self._transition_run(
+                    session, run, TaskState.FAILED, stop_reason=error_type
+                )
+                result = self._result(run)
+                result["error"] = {
+                    "error_type": error_type,
+                    "message": safe_message,
+                    "retryable": False,
+                }
+                result.pop("resume_pending", None)
+                self._set_result(run, result)
+                self._append_step(
+                    session,
+                    run_id,
+                    node="finish",
+                    action="finish_run",
+                    status="failed",
+                    payload={
+                        "error_type": error_type,
+                        "stop_reason": error_type,
+                        "message": safe_message,
+                    },
+                )
+                audit.append_audit(
+                    session,
+                    run_id=run_id,
+                    event_type="run_failed",
+                    actor=actor,
+                    details={
+                        "error_type": error_type,
+                        "stage": "background_worker",
+                        "message": safe_message,
+                    },
+                )
+                session.commit()
+        except Exception:
+            pass
+
+    def _safe_run_summary(self, run_id: str) -> dict[str, Any] | None:
+        try:
+            with self.session_factory() as session:
+                run = session.get(Run, run_id)
+                return self._run_summary(run) if run is not None else None
+        except Exception:
+            return None
+
+    def shutdown_background_jobs(self, timeout: float = 2.0) -> None:
+        try:
+            with self._background_lock:
+                futures = list(self._background_futures)
+            if futures:
+                wait(futures, timeout=timeout)
+            with self._background_lock:
+                self._background_futures = {
+                    future for future in self._background_futures if not future.done()
+                }
+        except Exception:
+            pass
 
     def _has_resume_side_effects(
         self,

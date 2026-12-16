@@ -314,6 +314,8 @@ def runtime_backend(
     model_call_layer: Any | None = None,
     usage_ledger: Any | None = None,
     policy_qa_service: Any | None = None,
+    run_executor: Any | None = None,
+    background_runner: Any | None = None,
 ) -> Iterator[tuple[TestClient, FastAPI, FakeFixtureClient, FakeBrowserFactory, ScriptedModelProvider | ModelProvider]]:
     settings = make_backend_settings(tmp_path, deepseek_api_key="")
     if settings_overrides:
@@ -334,6 +336,10 @@ def runtime_backend(
         extra_kwargs["usage_ledger"] = usage_ledger
     if policy_qa_service is not None:
         extra_kwargs["policy_qa_service"] = policy_qa_service
+    if run_executor is not None:
+        extra_kwargs["run_executor"] = run_executor
+    if background_runner is not None:
+        extra_kwargs["background_runner"] = background_runner
     app = create_app(
         settings,
         fixture_client=fixture,
