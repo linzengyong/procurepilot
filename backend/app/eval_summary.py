@@ -171,7 +171,7 @@ def _safe_note(run: dict[str, Any]) -> str:
         error_type = error.get("error_type")
         if isinstance(error_type, str) and error_type:
             parts.append(f"error:{error_type[:64]}")
-    return "；".join(parts) if parts else "completed"
+    return "；".join(parts) if parts else "probe-only"
 
 
 def _scenarios_from_runs(runs: list[Any]) -> list[dict[str, Any]]:
@@ -543,7 +543,7 @@ def build_eval_summary(settings: Settings) -> dict[str, Any]:
                             latest_ci = loaded
                             ci_local = {
                                 "source": "local_report",
-                                "report": path.name,
+                                "report": path.parent.name[:128] or "report",
                                 "generated_at": generated_at,
                                 **parsed[0],
                             }
@@ -556,7 +556,7 @@ def build_eval_summary(settings: Settings) -> dict[str, Any]:
                             latest_real = loaded
                             real_local = {
                                 "source": "local_report",
-                                "report": path.name,
+                                "report": path.parent.name[:128] or "report",
                                 "generated_at": generated_at,
                                 **parsed[0],
                             }
@@ -568,7 +568,7 @@ def build_eval_summary(settings: Settings) -> dict[str, Any]:
                         latest_rag = loaded
                         rag_local = {
                             "source": "local_report",
-                            "report": path.name,
+                            "report": path.parent.name[:128] or "report",
                             "generated_at": generated_at,
                             **parsed[0],
                         }

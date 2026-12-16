@@ -152,7 +152,7 @@ function auditSummary(
       badge: '审计校验通过',
       text: `后端 /api/audit/verify 校验通过${
         typeof auditCount === 'number' ? ` · 审计链共 ${auditCount} 条记录` : ''
-      } · 仅创建 1 笔订单`,
+      }`,
       ok: true,
     };
   }

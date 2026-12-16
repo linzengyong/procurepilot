@@ -364,6 +364,7 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
             assert payload["rag"]["embedding"]["model"] == "BAAI/bge-m3"
             assert payload["rag"]["answerer"]["model"] == "deepseek-flash"
             assert len(payload["scenarios"]) == 21
+            assert any(row["note"] == "probe-only" for row in payload["scenarios"])
             assert len(payload["rag_cases"]) == 13
             assert payload["rag_cases"][0]["citation_hit"] is True
             assert payload["rag_cases"][-1]["abstained"] is True
@@ -460,7 +461,8 @@ def test_eval_summary_prefers_latest_local_reports_and_skips_corrupt(
         assert payload["source"] == "local_reports"
         assert payload["source_label"] == "本地最新评测报告"
         assert payload["ci"]["source"] == "local_report"
-        assert payload["ci"]["report"] == "report.json"
+        assert payload["ci"]["report"] == "new-ci"
+        assert payload["rag"]["report"] == "rag-new"
         assert payload["ci"]["generated_at"] == "2026-06-01T00:00:00+00:00"
         assert payload["ci"]["passed"] == 3
         assert payload["ci"]["total"] == 3
@@ -539,6 +541,7 @@ def test_eval_summary_mixed_local_and_snapshot_sections(tmp_path: Path) -> None:
         assert payload["real"]["source"] == "snapshot"
         assert payload["real"]["passed"] == 2
         assert payload["rag"]["source"] == "local_report"
+        assert payload["rag"]["report"] == "rag-ci"
         assert payload["rag"]["mode"] == "ci"
         assert len(payload["scenarios"]) == 21
         assert payload["scenarios"][0]["scenario"] == "happy_approved_order"
@@ -656,3 +659,10 @@ def _table_counts(app: Any) -> dict[str, int]:
 def test_eval_summary_client_available() -> None:
     # Keep the import used for type-checkers/tests.
     assert TestClient is not None
+
+
+def test_eval_summary_safe_note_probe_only_fallback() -> None:
+    from backend.app.eval_summary import _safe_note
+
+    assert _safe_note({"category": "rag", "result": "passed"}) == "probe-only"
+    assert _safe_note({"task_state": "awaiting_payment"}) == "awaiting_payment"

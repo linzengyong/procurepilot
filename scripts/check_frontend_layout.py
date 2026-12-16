@@ -730,7 +730,10 @@ def _stream_for(kind: str, expires_at: int) -> str:
 def _eval_payload(mode: str, snapshot_file: dict[str, Any]) -> dict[str, Any]:
     if mode == "local":
         generated = "2026-12-16T06:00:00+00:00"
-        meta = {"source": "local_report", "report": "report.json", "generated_at": generated}
+        base_meta = {"source": "local_report", "generated_at": generated}
+        ci_meta = {**base_meta, "report": "m4b2-main-ci"}
+        real_meta = {**base_meta, "report": "m4b2-main-real"}
+        rag_meta = {**base_meta, "report": "m4-rag-main-real"}
         top_source = "local_reports"
         label = "本地最新评测报告"
     else:
@@ -739,11 +742,12 @@ def _eval_payload(mode: str, snapshot_file: dict[str, Any]) -> dict[str, Any]:
             "report": "eval_summary_snapshot.json",
             "generated_at": str(snapshot_file.get("generated_at", "")),
         }
+        ci_meta = real_meta = rag_meta = meta
         top_source = "snapshot"
         label = "内置示例快照（M4 已验证结果摘要，本地暂无评测报告）"
-    ci = {**meta, "mode": "ci", **snapshot_file["ci"]}
-    real = {**meta, "mode": "real", **snapshot_file["real"]}
-    rag = {**meta, **snapshot_file["rag"]}
+    ci = {**ci_meta, "mode": "ci", **snapshot_file["ci"]}
+    real = {**real_meta, "mode": "real", **snapshot_file["real"]}
+    rag = {**rag_meta, **snapshot_file["rag"]}
     return {
         "schema_version": "eval-summary-1.0",
         "source": top_source,
