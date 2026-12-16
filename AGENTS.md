@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M0–M4 已完成并合并（M3a/M3b 安全与 TOCTOU 评测、M4a 政策 RAG 基础、M4b1 模型调用层/ledger/政策 QA API/runtime 政策引用、M4b2 RAG QA 基线评测/5 条 RAG 场景/21 条 CI/Real RAG 与 Real acceptance 实测）。M4b2：`eval/rag/qa_dataset_v1.json`（10 可回答覆盖 10 条 active v1 + 3 无依据）、`eval/rag_eval.py` + `python -m eval.run_rag_eval --mode ci|real`（CI hash + 离线回答器；Real BGE-M3 + DeepSeek via gateway；报告指标/阈值/安全自检/scrub）、5 条 RAG 场景（总 21 条：happy 2 / rag 5 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 16 条未改）、`rag_query` action 与新 RAG checks、runner 安全 RAG 证据/runtime policy_citations、Real acceptance embedding 配置透传；真实 MySQL/Redis/fixture/Chromium CI 21/21、RAG 基线 CI/Real 均达冻结阈值（Real abstention 3/3）、Real acceptance 2/2。完整 30 条/RAG Real Gate 在 M6b；当前 21 条 RAG 场景均 `[ci]`，Real acceptance 仍为既有 2 条。**M5a 已完成并合并**：`frontend/` React 19.3.1 + Vite 7.3.8 + TS 5.9.3 strict + antd 6.7.4 + @ant-design/x 2.10.0 + @xyflow/react 13.1.0（精确锁定），设计 token/主题、单页工作台、审批卡 5 态与角色语义、只读运行图（回放+列表降级）、政策引用/问政策预览、评测只读表格样式；仅静态预览/零网络，未接后端；前端 9 files/48 tests、`scripts/check_frontend_layout.py`、CI `frontend` job、`docs/handoff/M5a.md`；**M5b 已完成并合并**：`POST /api/agent/runs/async`（202 + app 级有界执行器，共享同步 runtime 逻辑、后台异常/提交失败安全落 failed）；`GET /api/runs/{run_id}/events` SSE（`id`=持久化 `steps.step_no`、`Last-Event-ID` 跳过重放、step/snapshot/done、稳定态关闭、运行中轮询/心跳/最大时长、payload 去掉 jti/token/secret/PII 等）；`GET /api/eval/summary`（`EVAL_REPORTS_DIR` 本地最新有效报告优先、缺失/损坏回退 `backend/app/eval_summary_snapshot.json` 脱敏快照、白名单 `eval-summary-1.0`、不 import eval/fixture）；前端删除 `src/preview` 与预览壳，`src/api/{client,sse}.ts` 真实 API/SSE 客户端（`fetch`+ReadableStream、`Last-Event-ID` 续传、无 EventSource），真实创建/审批 5 态/角色/倒计时过期/拒绝不自动重跑/reconfirm/暂停 resume/`?run=` 刷新恢复/最近运行/政策问答/评测摘要/后端与审计徽标；12 files/96 tests、`scripts/check_frontend_layout.py` mock 布局检查、MySQL 集成 30、CI eval 21/21、RAG CI 通过。下一步 **M5c**（+5 场景→26、评测快照/表格同步 26、90 秒 demo、真实端到端与 XSS/审批/布局 review、CI/Real 回归）。
+- 当前阶段：**M0–M5 已完成并合并**（M3a/M3b 安全与 TOCTOU 评测、M4a 政策 RAG 基础、M4b1 模型调用层/ledger/政策 QA API/runtime 政策引用、M4b2 RAG QA 基线评测/5 条 RAG 场景/21 条 CI/Real RAG 与 Real acceptance 实测、M5a/M5b/M5c 前端与真实链路/26 场景/demo/真实浏览器 E2E）。M4b2：`eval/rag/qa_dataset_v1.json`（10 可回答覆盖 10 条 active v1 + 3 无依据）、`eval/rag_eval.py` + `python -m eval.run_rag_eval --mode ci|real`（CI hash + 离线回答器；Real BGE-M3 + DeepSeek via gateway；报告指标/阈值/安全自检/scrub）、5 条 RAG 场景（总 21 条：happy 2 / rag 5 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 16 条未改）、`rag_query` action 与新 RAG checks、runner 安全 RAG 证据/runtime policy_citations、Real acceptance embedding 配置透传；真实 MySQL/Redis/fixture/Chromium CI 21/21、RAG 基线 CI/Real 均达冻结阈值（Real abstention 3/3）、Real acceptance 2/2。完整 30 条/RAG Real Gate 在 M6b；当前 21 条 RAG 场景均 `[ci]`，Real acceptance 仍为既有 2 条。**M5a 已完成并合并**：`frontend/` React 19.3.1 + Vite 7.3.8 + TS 5.9.3 strict + antd 6.7.4 + @ant-design/x 2.10.0 + @xyflow/react 13.1.0（精确锁定），设计 token/主题、单页工作台、审批卡 5 态与角色语义、只读运行图（回放+列表降级）、政策引用/问政策预览、评测只读表格样式；仅静态预览/零网络，未接后端；前端 9 files/48 tests、`scripts/check_frontend_layout.py`、CI `frontend` job、`docs/handoff/M5a.md`；**M5b 已完成并合并**：`POST /api/agent/runs/async`（202 + app 级有界执行器，共享同步 runtime 逻辑、后台异常/提交失败安全落 failed）；`GET /api/runs/{run_id}/events` SSE（`id`=持久化 `steps.step_no`、`Last-Event-ID` 跳过重放、step/snapshot/done、稳定态关闭、运行中轮询/心跳/最大时长、payload 去掉 jti/token/secret/PII 等）；`GET /api/eval/summary`（`EVAL_REPORTS_DIR` 本地最新有效报告优先、缺失/损坏回退 `backend/app/eval_summary_snapshot.json` 脱敏快照、白名单 `eval-summary-1.0`、不 import eval/fixture）；前端删除 `src/preview` 与预览壳，`src/api/{client,sse}.ts` 真实 API/SSE 客户端（`fetch`+ReadableStream、`Last-Event-ID` 续传、无 EventSource），真实创建/审批 5 态/角色/倒计时过期/拒绝不自动重跑/reconfirm/暂停 resume/`?run=` 刷新恢复/最近运行/政策问答/评测摘要/后端与审计徽标；12 files/96 tests、`scripts/check_frontend_layout.py` mock 布局检查、MySQL 集成 30、CI eval 21/21、RAG CI 通过。**M5c 已完成并合并（M5 完成）**：+5 场景 → **26 条**（happy 4/rag 5/recovery 4/transient 3/safety 6/toctou 4；既有 21 条未改；新增 StarMall Lumen 批准、合法收紧 budget override 批准、模型非法 JSON parse error 恢复、模型 503 server error 恢复并批准、预算暂停后 manager resume 403/employee resume 并批准）；快照/后端摘要/前端/布局脚本同步 26 行与通用来源标签 `内置示例快照（已验证结果摘要，本地暂无评测报告）`；`scripts/check_frontend_e2e.py` 真实 Chromium 离线端到端（批准/拒绝不自动重跑+XSS 字面渲染/stale reconfirm/刷新恢复/政策问答/评测 26+13/三视口无溢出）PASS；`docs/demo-90s.md`、`docs/eval/m5-{ci,real}-summary.md`、`docs/handoff/M5c.md`；`frontend/vite.config.ts` 补 `/healthz` dev proxy。CI **26/26**、RAG CI 通过、Real acceptance **2/2**、MySQL 30、unit 400、frontend 12 files/96 tests、布局脚本 m5c PASS、secret scan exit 0。下一步 **M6a**（+4 场景→30 合同分布 happy5/rag5/transient5/toctou4/safety6/recovery5 + 全量 Docker Compose + 指标聚合 + CI 30/30；之后 M6b 完整 Real Gate/MVP Gate）。
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -78,25 +78,26 @@ uv run python scripts/rebuild_rag_collections.py --force
 # 后端迁移（0001 -> 0002_approval_card -> 0003_rag_metadata -> 0004_usage_ledger）
 uv run alembic upgrade head
 
-# 评测（M4b2 回归：21 条场景，scripted provider + hash embedding + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m4b2-ci
+# 评测（M5c 回归：26 条场景，scripted provider + hash embedding + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m5c-ci
 
 # RAG QA 基线 CI（完全离线：hash embedding + 离线回答器 + 临时 Chroma/SQLite；不读 .env、不联网、无真实 key）
-uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m4-rag-ci
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m5c-rag-ci
 
 # 评测（Real 验收：真实 DeepSeek deepseek-flash + 真实 BGE-M3 政策引用 + Chromium + fixture/MySQL/Redis，人工执行，不进 CI）
-uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m4b2-real
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m5c-real
 
 # RAG QA 基线 Real（人工执行，不进 CI：真实 BGE-M3 + DeepSeek via gateway fast；缺 key exit 2 不写报告）
-uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m4-rag-real
+uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m5c-rag-real
 
 # 起服务
 uv run uvicorn backend.app.main:app --reload --port 8000
 
-# 前端（M5b：npm ci 按 lock 安装；typecheck/test/build；布局检查脚本启动 preview + Chromium + Playwright API mock，输出 data/frontend-review/m5b/ 截图）
+# 前端（M5c：npm ci 按 lock 安装；typecheck/test/build；布局脚本 mock 全部 API 并输出 data/frontend-review/m5c/ 截图；E2E 启动临时 SQLite backend/fixture + Vite dev + 真实 Chromium，无 key/不读 .env）
 cd frontend && npm ci && npm run dev
 cd frontend && npm run typecheck && npm run test && npm run build
 uv run python scripts/check_frontend_layout.py
+uv run python scripts/check_frontend_e2e.py
 
 # 一键环境
 docker compose -f infra/docker-compose.yml up --build
