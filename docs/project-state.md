@@ -3,7 +3,7 @@
 - 更新时间：2026-12-16
 - 仓库：`D:\workspace\procurepilot`
 - 当前分支：`main`（工作树干净；未推送远程；GitHub 仓库尚未创建）
-- 最新提交：`3fb3a22 Merge M5c: 26 eval scenarios, synced eval snapshot, 90s demo and real-browser E2E`（本 checkpoint 随后单独提交）
+- 最新提交：`db2b0ad docs: update project state checkpoint after M5c (M5 complete)`（M5c 合并 `3fb3a22`；本文件即最新 checkpoint）
 - 当前阶段：**M0–M4 + M5（M5a 样式骨架 + M5b 真实链路 + M5c 场景/演示/端到端验收）全部完成**；下一步 **M6a（30 条场景 + 全量 Docker Compose + 指标聚合 + CI 30/30）**。
 
 ## 1. 已完成的里程碑
