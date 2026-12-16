@@ -1,0 +1,62 @@
+.app {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--pp-bg);
+}
+
+.workbenchBody {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.workbenchGrid {
+  display: grid;
+  grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr) var(--pp-right-width);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.workbenchGrid > * {
+  min-width: 0;
+  min-height: 0;
+}
+
+.sidebarCollapsed {
+  grid-template-columns: var(--pp-sidebar-rail-width) minmax(0, 1fr) var(--pp-right-width);
+}
+
+.backdrop {
+  display: none;
+}
+
+@media (max-width: 1199.98px) {
+  .workbenchGrid,
+  .sidebarCollapsed {
+    grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
+  }
+
+  .sidebarCollapsed {
+    grid-template-columns: var(--pp-sidebar-rail-width) minmax(0, 1fr);
+  }
+
+  .backdrop {
+    display: block;
+    position: fixed;
+    inset: var(--pp-topbar-height) 0 0 0;
+    background: rgba(16, 24, 40, 0.26);
+    z-index: 40;
+  }
+}
+
+@media (max-width: 979.98px) {
+  .workbenchGrid,
+  .sidebarCollapsed {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+}
