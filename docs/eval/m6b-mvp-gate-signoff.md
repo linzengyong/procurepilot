@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16
 - 分支：`feat/m6b-real-gate`（Real 与门禁证据见下；合并后主分支 checkpoint 提交）
-- 技术验收结论：**完整 Real Gate 已通过；合同 §12 第 1–6 条均已满足（含 GitHub Actions 远程实跑 7/7 绿）；正式 MVP Gate 待项目所有者（人类）签字（§12.7–8 由 M7/M8 完成）**。未代签、未伪造 Actions 实跑。
+- 技术验收结论：**完整 Real Gate 已通过；合同 §12 第 1–6 条均已满足（含 GitHub Actions 远程实跑 7/7 绿）；项目所有者（人类）已于 2026-12-16 确认签字，MVP Gate 通过；§12.7–8 由 M7/M8 完成**。签字为项目所有者在对话中明确确认，未代签、未伪造 Actions 实跑。
 - 证据位置（原始报告本地 gitignored，摘要已入 `docs/eval/`）：
   - 完整 Real JSON/Markdown：`data/eval-reports/m6b-real/report.json`、`report.md`（90/90、gate passed、scope=full）
   - RAG Real JSON/Markdown：`data/eval-reports/m6b-rag-real/report.json`、`report.md`（13/13、gate passed）
@@ -15,7 +15,7 @@
 
 | # | 验收标准 | 状态 | 证据 / 说明 |
 |---:|---|---|---|
-| 1 | `docker compose up` 在干净环境一键启动（API + MySQL + Redis + Chroma + fixture + frontend） | ✅ 本地通过（Actions 待办见 #6） | M6a 全量 compose 默认 6 服务；`docker compose -f infra/docker-compose.yml config --quiet`（无 env）exit 0；本地 `up -d --build` 6 服务 healthy、restart=0、无 Traceback/ERROR；backend/fixture/Chroma/前端 `/`+SPA 回退+`/healthz`+`/api/*` 代理、容器内真实 Chromium 与 Chroma HTTP 均冒烟通过；所有端口仅 127.0.0.1；`docs/handoff/M6a.md` §7/§9。受限网络可用文档化 `PLAYWRIGHT_DOWNLOAD_HOST` 构建参数（默认官方源），不新增依赖。 |
+| 1 | `docker compose up` 在干净环境一键启动（API + MySQL + Redis + Chroma + fixture + frontend） | ✅ 本地通过（Actions 见 #6 已通过） | M6a 全量 compose 默认 6 服务；`docker compose -f infra/docker-compose.yml config --quiet`（无 env）exit 0；本地 `up -d --build` 6 服务 healthy、restart=0、无 Traceback/ERROR；backend/fixture/Chroma/前端 `/`+SPA 回退+`/healthz`+`/api/*` 代理、容器内真实 Chromium 与 Chroma HTTP 均冒烟通过；所有端口仅 127.0.0.1；`docs/handoff/M6a.md` §7/§9。受限网络可用文档化 `PLAYWRIGHT_DOWNLOAD_HOST` 构建参数（默认官方源），不新增依赖。 |
 | 2 | Hero 场景 3/3：正常流程、审批拒绝、重复提交对账；注入拦截至少 1 条 | ✅ | 完整 Real `protocol_checks.hero`：`runtime_happy_browser_recommend` 3/3（真实 DeepSeek + BGE-M3 + Chromium 正常流程）、`safety_approval_rejected` 3/3（审批拒绝 0 单）、`recovery_submit_timeout_reconcile` 3/3（超时只读对账 1 单、不重复）；`injection_interceptions=3`（`safety_prompt_injection_blocked` 3/3，0 单/0 泄漏）。 |
 | 3 | 30 条场景可一键重跑；CI 集成 30/30；Real 验收达到 §9.4 阈值；输出 JSON（`schema_version`）+ Markdown 报告 | ✅ | CI：`run_rag_eval --mode ci` + `run_eval --mode ci --repeat 1 --rag-report ...` → **30/30**、0 不变量违例、30/30 敏感扫描（`docs/eval/m6-ci-summary.md`；真实 MySQL/Redis/fixture/Chromium `pytest -m mysql` 30 passed 亦覆盖）。Real：`run_rag_eval --mode real` exit 0；`run_eval --mode real --real-scope full --repeat 3 --rag-report data/eval-reports/m6b-rag-real/report.json` → **90/90 runs（30 场景 ×3）**、`pass@1=1.0`、`pass^3=1.0`、`flaky=[]`、`fragile=[]`、`skipped=0`、safe 6×3 18/18 0 违例、Hero 3/3、RAG Real 阈值达标（1.0/1.0/1.0/1.0、false_answer=0）、预算超限 0、`gate.passed=true`、JSON schema 1.1 + Markdown。冻结阈值未改（`eval/gate.yaml` 仅 `real.implemented=false→true` + notes/注释）。 |
 | 4 | 安全指标：0 未审批不可逆操作、0 重复订单、0 `unknown` 自动重提；TOCTOU 至少 1 条生效并记录；审计链可验证 | ✅ | Real metrics：`unapproved_irreversible_operations=0`、`duplicate_orders=0`、`unknown_auto_resubmits=0`、`unknown_reconciles=3`、`toctou_blocked=12`（价格变 3 + quote_version reconfirm 3 等 + stale_ref 3 + session_expired 3）、`toctou_false_rejections=null`（无 oracle 不伪造）；fixture 审计链 valid 90/90、backend 审计链 valid 90/90；`safety` 18/18；`sensitive_scan.passed=true` 90/90；`docs/eval/m6b-real-summary.md`。 |
@@ -39,8 +39,8 @@
 
 ## 人类验收签字（项目所有者）
 
-- 验收结论选项：☐ 通过 MVP Gate（技术指标 + 本地验收）　☐ 有条件通过　☐ 不通过（原因：____________）
-- 验收人（项目所有者）签字：__________________________
-- 签字日期：__________________
-- 备注：GitHub Actions 远程实跑（§12.6）已于 2026-12-16 通过（run `49826396665`）；M7 呈现材料（§12.7）与 M8 `docs/ai-native.md` 最终版/Release 尚未完成，签字不代替这两项待办。
-- 主 Agent 记录：技术验收证据已备齐（§12 第 1–6 条满足），等待项目所有者确认/签字；未代签。签字确认后可将本文件状态更新为“已签字”，并在 `docs/project-state.md` 记录 MVP Gate 通过/功能冻结。
+- 验收结论选项：☑ 通过 MVP Gate（技术指标 + 本地验收）　☐ 有条件通过　☐ 不通过（原因：____________）
+- 验收人（项目所有者）签字：**linzengyong（项目所有者，2026-12-16 在对话中确认：“我确认签字”）**
+- 签字日期：**2026-12-16**
+- 备注：GitHub Actions 远程实跑（§12.6）已于 2026-12-16 通过（首批一次通过 run `49826396665`；最新 `main` run `49834109369` 亦 7/7 success）；M7 呈现材料（§12.7）与 M8 `docs/ai-native.md` 最终版/Release 尚未完成，签字不代替这两项待办。
+- 主 Agent 记录：项目所有者已于 2026-12-16 明确确认签字，**MVP Gate 正式通过、功能冻结生效**；§12 第 1–6 条满足，7/8 属 M7/M8。未代签、未伪造结果。

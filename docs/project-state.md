@@ -4,7 +4,7 @@
 - 仓库：`D:\workspace\procurepilot`
 - 当前分支：`main`（已推送至公开 GitHub 仓库 `linzengyong/procurepilot`；工作树在本 checkpoint 提交后干净）
 - 最新提交：`ec2aad3 chore: refresh detect-secrets baseline line numbers after workflow env`（其后为本 checkpoint 文档提交；此前 `7367725` 加 uv 下载超时/重试加固、`069498e` 记录 Actions 首批绿、`9331f80` 合并 PR #1 基线规范化）
-- 当前阶段：**M0–M6b 已完成并合并（功能冻结，W8 后只修 bug/文档/性能）**。完整 Real Gate 与 RAG Real 人工实测通过、技术验收证据齐全；**GitHub Actions 远程实跑已绿（`main` run `49826396665` @ `9331f80` 首次 7/7 success；最新 `main` run `49831264140` @ `ec2aad3` 7/7 success（一次镜像下载超时重跑后），合同 §12 第 1–6 条满足）**。**当前唯一外部待办：项目所有者人类签字（`docs/eval/m6b-mvp-gate-signoff.md`，未代签）**；下一步 **M7 呈现**、**M8 缓冲/Release**。
+- 当前阶段：**M0–M6b 已完成并合并；MVP Gate 已通过（项目所有者 2026-12-16 确认签字，功能冻结，W8 后只修 bug/文档/性能）**。完整 Real Gate 与 RAG Real 人工实测通过、技术验收证据齐全；GitHub Actions 远程实跑 7/7 绿（`main` run `49826396665` @ `9331f80` 首次一次通过；后续 `49831264140` @ `ec2aad3`、`49834109369` @ `6867d67` 亦 7/7 success），合同 §12 第 1–6 条满足；项目所有者在对话中明确“我确认签字”，签字文档已记录（未代签）。**下一步：M7 呈现（README 第一屏/视频/2 篇博客/6 条简历 bullet/1 页速览/截图）→ M8 缓冲/模拟面试/AI-Native 报告/Release v0.1.0**；§12 第 7–8 条待 M7/M8 补齐。
 
 ## 1. 已完成的里程碑
 
@@ -25,7 +25,7 @@
 | M5b 真实链路（异步启动 + SSE + 评测摘要 + 前端真实化） | ✅ 已合并 | merge `6b3cfd2`；`POST /api/agent/runs/async`、`GET /api/runs/{id}/events` SSE、`GET /api/eval/summary`、前端真实 API/SSE/审批/运行图/政策问答/评测；96 tests；`docs/handoff/M5b.md` |
 | M5c +5 场景（26）+ 快照同步 + 90 秒 demo + 真实浏览器 E2E | ✅ 已合并 | merge `3fb3a22`；26 场景、`scripts/check_frontend_e2e.py`、`docs/demo-90s.md`、`docs/handoff/M5c.md`、`docs/eval/m5-{ci,real}-summary.md` |
 | M6a 30 场景 + 指标聚合 + 全量 Docker Compose + CI 30/30 | ✅ 已合并（本地验收全通过；Actions 远程待认证） | merge `4d5397f`（分支 `feat/m6a-eval-scale-docker`：`7066461` +4 场景/指标 schema 1.1/`--rag-report`；`b80fbbc` 快照/前端/布局/E2E 同步 30；`58c84da` 文档；`081b3a8` 全量 Compose/Chroma HTTP/backend Chromium/frontend Nginx；`77dcabb` 并发脚本；`8f417b3` CI workflow；`519984b`/`4312f6d`/`a8ceef3` 文档与复核）；`docs/handoff/M6a.md`、`docs/eval/m6-ci-summary.md` |
-| **M6b 完整 Real Gate + MVP 技术验收 + 功能冻结** | ✅ 已合并（技术验收通过；GitHub Actions 实跑 7/7 绿；仅剩人类签字 + M7/M8） | merge `66b50ca`（分支 `feat/m6b-real-gate`：`fc319bb` schema `real_scripted`/full Real Gate/runner slot/预算 metrics/CLI；`29c9f09` 测试；`85b304b` 文档/handoff；`319880d` 预算指标改 `window_usage` 修复首轮误报；`aa19467` Real 摘要/签字文档/snapshot/前端同步）；merge `da81154` checkpoint；公开仓库创建推送；PR #1 `4566b40` 规范化 `.secrets.baseline` + merge `9331f80`，`main` CI run `49826396665` **7/7 success**。真实 RAG Real exit 0（13/13、四项 1.0、3/3 拒答）；完整 Real Gate 90/90（30 场景 ×3）、gate passed、exit 0；`docs/eval/m6b-{real,rag-real}-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md`、`docs/handoff/M6b.md`、`eval/README.md` |
+| **M6b 完整 Real Gate + MVP 技术验收 + 功能冻结** | ✅ 已合并；**MVP Gate 通过（项目所有者 2026-12-16 签字）**，Actions 7/7 绿；§12.7–8 待 M7/M8 | merge `66b50ca`（分支 `feat/m6b-real-gate`：`fc319bb` schema `real_scripted`/full Real Gate/runner slot/预算 metrics/CLI；`29c9f09` 测试；`85b304b` 文档/handoff；`319880d` 预算指标改 `window_usage` 修复首轮误报；`aa19467` Real 摘要/签字文档/snapshot/前端同步）；merge `da81154` checkpoint；公开仓库创建推送；PR #1 `4566b40` 规范化 `.secrets.baseline` + merge `9331f80`，`main` CI run `49826396665` **7/7 success**。真实 RAG Real exit 0（13/13、四项 1.0、3/3 拒答）；完整 Real Gate 90/90（30 场景 ×3）、gate passed、exit 0；`docs/eval/m6b-{real,rag-real}-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md`、`docs/handoff/M6b.md`、`eval/README.md` |
 
 ## 2. 关键决策（已锁定）
 
@@ -68,8 +68,8 @@
 
 ## 4. 已知未完成 / 风险
 
-- **MVP Gate 外部待办（未伪造）**：
-  - 项目所有者（人类）签字：`docs/eval/m6b-mvp-gate-signoff.md` 签字栏空白/待确认；技术验收证据已齐（合同 §12 1–6 满足），签字后可记录正式 MVP Gate 通过。
+- **MVP Gate 状态**：
+  - 项目所有者（人类）签字：✅ **已完成（2026-12-16）**。项目所有者在对话中明确回复“我确认签字”，已记录到 `docs/eval/m6b-mvp-gate-signoff.md`（☑ 通过 MVP Gate；签字人 linzengyong；日期 2026-12-16；未代签）；**MVP Gate 正式通过、功能冻结生效**；合同 §12 第 1–6 条满足，§12.7–8 由 M7/M8 完成。
   - GitHub Actions 远程实跑（合同 §12.6）：✅ **已完成**。公开仓库 `https://github.com/linzengyong/procurepilot` 已创建并推送（用户重新认证 `gh` 后）；首次 push run `49821678443` 6/7 绿、仅 `secret-scan` 因 Linux/Python 3.12 检出历史文档/测试/示例中占位符误报（旧 `.secrets.baseline` 为 Windows 反斜杠路径、未含这些条目；本机 Windows Python 3.14 的 detector 静默漏报）失败；PR #1 `4566b40` 在 Linux Python 3.12 容器按 tracked files 重新生成 forward-slash 规范基线（52 条均为合成/占位误报，加入 `is_secret: false`）后 PR run `49823505687` 7/7 绿（期间一次 `uv sync` 从镜像下载 `distlib` 超时，`gh run rerun --failed` 重跑通过）；合并 `9331f80` 后 `main` CI run `49826396665`（head `9331f80`）**7/7 success**：lint-type-unit、backend、mysql-integration、eval-ci（30/30 + RAG 链接）、frontend、docker-build（fixture/backend/frontend + compose config）、secret-scan。证据链接已写入签字文档/handoff。后续本地 secret scan 建议在 Linux/Python 3.12 环境或容器执行（Windows Python 3.14 结果不可信）。
   - M7 呈现（90 秒视频 + 3–5 分钟完整流程、2 篇博客、6 条简历 bullet、1 页速览、架构/截图、README 第一屏）与 M8（模拟面试/取舍文档/AI-Native 报告/Release v0.1.0+tag）尚未做；合同 §12.7/8 待办。README 已同步 M6b 状态与 Actions run 链接（M7 再重写第一屏）；MIT LICENSE 已有。
 - **模型来源诚实边界**：完整 Real 90 runs 中 13 条场景×3（9 runtime + 4 RAG probe-only）为真实 DeepSeek+BGE-M3；7 条 `real_scripted`×3 为确定性故障/攻击注入（不调用真实 LLM，证据 `scripted_injection`）；10 条×3 不调用 LLM（create_run/browser boundary）。Real 报告 `environment.real_scripted_injection_scenarios` 7 条；安全 6 条均为确定性/对抗注入 + 真实浏览器/服务端强制。不要把 90/90 解读为“90 次真实 LLM 调用”。
@@ -83,10 +83,10 @@
 
 ## 5. 下一步
 
-### 立即（用户侧，1 项外部待办）
+### 立即：进入 M7 呈现（MVP Gate 已签字通过；功能冻结）
 
-1. **人类验收签字**：查看 `docs/eval/m6b-real-summary.md`、`docs/eval/m6b-rag-real-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md` 与 GitHub Actions run `49826396665`；确认后在签字文档签字（或回复确认由主 Agent 记录“项目所有者确认，日期”）；可同时确认功能冻结。签字后 MVP Gate 正式完成（§12 第 1–6 条已满足，7/8 属 M7/M8）。
-2. GitHub Actions 已实跑绿（`https://github.com/linzengyong/procurepilot/actions/runs/49826396665`），无需再操作；若后续 M7 文档提交触发的 CI 需保持 7/7 绿。
+- 签字（2026-12-16）与 GitHub Actions 均已闭环，无待用户处理的外部阻塞；本地演示可用 `scripts/check_frontend_e2e.py` 离线或本地 `.env` 真实配置启动（见 `docs/demo-90s.md`；当前已按本地 `.env` 启动 mysql/redis + fixture + backend + Vite dev 供查看）。
+- M7 文档/视频/博客/简历 bullet 提交触发 CI 时保持 7/7 绿；secret-scan 需注意 `.secrets.baseline` 行号（改有基线条目的文件前避免行号漂移或在 Linux Python 3.12 容器重建基线）。
 
 ### M7：呈现（下一里程碑，功能冻结）
 
