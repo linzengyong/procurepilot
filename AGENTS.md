@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M0–M3 与 M4a（政策 RAG 基础）已完成并合并。M3a：LangGraph `interrupt()` 审批 gate + 安全审批卡、超时默认拒绝、Tool Gateway 提交前复检/消费/注入、同 run `reconfirm`、注入检测、浏览器边界加固、审计关联键、fixture 新 chaos/reconfirm 端点。M3b：16 条 eval 场景（happy 2 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 10 条未篡改）、`reconfirm`/`browser_boundary` 真实 Chromium probes、`approval_card_field_is`/`browser_boundary_passed`/`no_pii_or_secret_leak`、runner `sensitive_scan`；真实 MySQL/Redis/fixture/Chromium CI 16/16 与 Real acceptance 2/2 通过。M4a：EmbeddingProvider、Chroma、语料/入库/检索/引用、重建脚本、迁移 `0003_rag_metadata`、`docs/design/rag.md`。**M4b1 已实现于分支 `feat/m4b1-model-gateway-rag-api`（待 review/合并）**：`backend/gateway/` 轻量模型调用层（fast/strong 锁定 `deepseek-flash` disabled/enabled、只读有限重试、超时/失败注入、per-run `CallBudget`、结构化错误）、安全 usage ledger/迁移 `0004_usage_ledger`、`POST /api/rag/policy/query` 政策 QA（lazy 入库/阈值拒答/引用校验/fail-closed/502-503 安全映射）、runtime `_node_plan` 政策引用/降级/gateway/ledger 接线（既有 16 条 eval 语义不变）；**M4 尚未完成**（M4b2：10 QA + 3 无依据 RAG 基线评测 + 5 条 RAG 场景/21 条 CI + Real RAG 验收仍待做）
+- 当前阶段：M0–M4 已完成并合并（M3a/M3b 安全与 TOCTOU 评测、M4a 政策 RAG 基础、M4b1 模型调用层/ledger/政策 QA API/runtime 政策引用、M4b2 RAG QA 基线评测/5 条 RAG 场景/21 条 CI/Real RAG 与 Real acceptance 实测）。M4b2：`eval/rag/qa_dataset_v1.json`（10 可回答覆盖 10 条 active v1 + 3 无依据）、`eval/rag_eval.py` + `python -m eval.run_rag_eval --mode ci|real`（CI hash + 离线回答器；Real BGE-M3 + DeepSeek via gateway；报告指标/阈值/安全自检/scrub）、5 条 RAG 场景（总 21 条：happy 2 / rag 5 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 16 条未改）、`rag_query` action 与新 RAG checks、runner 安全 RAG 证据/runtime policy_citations、Real acceptance embedding 配置透传；真实 MySQL/Redis/fixture/Chromium CI 21/21、RAG 基线 CI/Real 均达冻结阈值（Real abstention 3/3）、Real acceptance 2/2。完整 30 条/RAG Real Gate 在 M6b；当前 21 条 RAG 场景均 `[ci]`，Real acceptance 仍为既有 2 条。
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -75,14 +75,20 @@ uv run python scripts/real_embedding_probe.py
 # RAG 重建（换 embedding 模型/维度/语料时加 --force；默认写 Chroma + MySQL 元数据）
 uv run python scripts/rebuild_rag_collections.py --force
 
-# 后端迁移（0001 -> 0002_approval_card -> 0003_rag_metadata：documents/chunks）
+# 后端迁移（0001 -> 0002_approval_card -> 0003_rag_metadata -> 0004_usage_ledger）
 uv run alembic upgrade head
 
-# 评测（M4a 回归：16 条场景，scripted provider + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
-uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m4a-ci
+# 评测（M4b2 回归：21 条场景，scripted provider + hash embedding + 真实 Chromium/fixture/MySQL/Redis，无外网/无真实 key）
+uv run python -m eval.run_eval --mode ci --repeat 1 --report-dir data/eval-reports/m4b2-ci
 
-# 评测（Real 验收：真实 DeepSeek deepseek-flash + Chromium + fixture/MySQL/Redis，人工执行，不进 CI；缺失 DEEPSEEK_API_KEY 非零退出不写报告）
-uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m3b-real
+# RAG QA 基线 CI（完全离线：hash embedding + 离线回答器 + 临时 Chroma/SQLite；不读 .env、不联网、无真实 key）
+uv run python -m eval.run_rag_eval --mode ci --report-dir data/eval-reports/m4-rag-ci
+
+# 评测（Real 验收：真实 DeepSeek deepseek-flash + 真实 BGE-M3 政策引用 + Chromium + fixture/MySQL/Redis，人工执行，不进 CI）
+uv run python -m eval.run_eval --mode real --tag acceptance --repeat 1 --report-dir data/eval-reports/m4b2-real
+
+# RAG QA 基线 Real（人工执行，不进 CI：真实 BGE-M3 + DeepSeek via gateway fast；缺 key exit 2 不写报告）
+uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m4-rag-real
 
 # 起服务
 uv run uvicorn backend.app.main:app --reload --port 8000
@@ -177,3 +183,5 @@ docker compose -f infra/docker-compose.yml up --build
 - 页面直接点提交无有效 token 必须 403；审批 token 不经过 LLM/页面脚本。
 - SSE 断线重连要有 `event_id`/`Last-Event-ID`（M5）。
 - 审批窗口是 TOCTOU 高发区；审批后必须复检 + 服务端条件提交。
+- `eval/gate.yaml` 已冻结（`frozen: true`），改阈值需 ADR；M4b2 未改阈值/既有 16 条场景，RAG 基线使用 `real.rag` 冻结值且 `scope=rag_baseline`。
+- `eval/rag_eval.py` 的 `OfflineExtractiveModelProvider`/hash embedding 仅 CI/测试替身，不进入 backend 生产路径；Real 基线与 RAG acceptance 仅人工运行，真实 key 仅经 Settings/env，不打印/不落报告/不提交。
