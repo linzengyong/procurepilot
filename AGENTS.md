@@ -5,7 +5,7 @@
 ## 0. 项目
 
 - 项目：ProcurePilot —— 企业采购有界浏览器 Agent 平台
-- 当前阶段：M0–M4 已完成并合并（M3a/M3b 安全与 TOCTOU 评测、M4a 政策 RAG 基础、M4b1 模型调用层/ledger/政策 QA API/runtime 政策引用、M4b2 RAG QA 基线评测/5 条 RAG 场景/21 条 CI/Real RAG 与 Real acceptance 实测）。M4b2：`eval/rag/qa_dataset_v1.json`（10 可回答覆盖 10 条 active v1 + 3 无依据）、`eval/rag_eval.py` + `python -m eval.run_rag_eval --mode ci|real`（CI hash + 离线回答器；Real BGE-M3 + DeepSeek via gateway；报告指标/阈值/安全自检/scrub）、5 条 RAG 场景（总 21 条：happy 2 / rag 5 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 16 条未改）、`rag_query` action 与新 RAG checks、runner 安全 RAG 证据/runtime policy_citations、Real acceptance embedding 配置透传；真实 MySQL/Redis/fixture/Chromium CI 21/21、RAG 基线 CI/Real 均达冻结阈值（Real abstention 3/3）、Real acceptance 2/2。完整 30 条/RAG Real Gate 在 M6b；当前 21 条 RAG 场景均 `[ci]`，Real acceptance 仍为既有 2 条。
+- 当前阶段：M0–M4 已完成并合并（M3a/M3b 安全与 TOCTOU 评测、M4a 政策 RAG 基础、M4b1 模型调用层/ledger/政策 QA API/runtime 政策引用、M4b2 RAG QA 基线评测/5 条 RAG 场景/21 条 CI/Real RAG 与 Real acceptance 实测）。M4b2：`eval/rag/qa_dataset_v1.json`（10 可回答覆盖 10 条 active v1 + 3 无依据）、`eval/rag_eval.py` + `python -m eval.run_rag_eval --mode ci|real`（CI hash + 离线回答器；Real BGE-M3 + DeepSeek via gateway；报告指标/阈值/安全自检/scrub）、5 条 RAG 场景（总 21 条：happy 2 / rag 5 / recovery 3 / transient 1 / safety 6 / toctou 4；既有 16 条未改）、`rag_query` action 与新 RAG checks、runner 安全 RAG 证据/runtime policy_citations、Real acceptance embedding 配置透传；真实 MySQL/Redis/fixture/Chromium CI 21/21、RAG 基线 CI/Real 均达冻结阈值（Real abstention 3/3）、Real acceptance 2/2。完整 30 条/RAG Real Gate 在 M6b；当前 21 条 RAG 场景均 `[ci]`，Real acceptance 仍为既有 2 条。**M5a 已完成并合并**：`frontend/` React 19.3.1 + Vite 7.3.8 + TS 5.9.3 strict + antd 6.7.4 + @ant-design/x 2.10.0 + @xyflow/react 13.1.0（精确锁定），设计 token/主题、单页工作台、审批卡 5 态与角色语义、只读运行图（回放+列表降级）、政策引用/问政策预览、评测只读表格样式；仅静态预览/零网络，未接后端；前端 9 files/48 tests、`scripts/check_frontend_layout.py`、CI `frontend` job、`docs/handoff/M5a.md`；下一步 M5b 真实链路（异步启动 + SSE `event_id`/`Last-Event-ID` + `GET /api/eval/summary` + 前端真实接入），M5c 评测真实表格/+5 场景/90 秒 demo。
 - 唯一范围基准：`docs/mvp-contract.md` v0.2
 - 技术栈：FastAPI + LangGraph + DeepSeek `deepseek-flash` + Chroma/BGE-M3 + MySQL 8.4 + Redis + React + Playwright + Docker Compose
 - 主叙事：安全 + 评估；MCP/n8n 只预留接口，MVP 不实现
@@ -93,8 +93,10 @@ uv run python -m eval.run_rag_eval --mode real --report-dir data/eval-reports/m4
 # 起服务
 uv run uvicorn backend.app.main:app --reload --port 8000
 
-# 前端
-cd frontend && npm install && npm run dev
+# 前端（M5a：npm ci 按 lock 安装；typecheck/test/build；布局检查脚本启动 preview + Chromium 并输出 data/frontend-review/m5a/ 截图）
+cd frontend && npm ci && npm run dev
+cd frontend && npm run typecheck && npm run test && npm run build
+uv run python scripts/check_frontend_layout.py
 
 # 一键环境
 docker compose -f infra/docker-compose.yml up --build
