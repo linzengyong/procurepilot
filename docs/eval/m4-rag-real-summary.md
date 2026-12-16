@@ -20,6 +20,7 @@
 - 模型配置（报告 answerer）：`provider=deepseek`、`model=deepseek-flash`、`thinking=disabled`、`scripted=false`；embedding：`provider=siliconflow`、`model=BAAI/bge-m3`、`dimension=1024`；`gateway.tier=fast`；`chroma_mode=persistent_temp`、`database=sqlite_temp`。
 - 使用量（13 题均调用真实模型，成本不伪造）：`answerer_calls=13`、`model_responses=13`、`model_attempts=13`、`prompt_tokens=11458`、`completion_tokens=958`、`total_tokens=12416`、`estimated_cost_cny=null`（`cost_unknown_calls=13`，pricing 未配置）。
 - 安全：报告写前/写后 scrub+自检通过（DeepSeek/SiliconFlow/DashScope key、临时 approval secret、连接密码已纳入 scrub）；`report.json`/`report.md`/控制台无 key、JWT/鉴权头/key 片段/审批令牌字段、无 answer 原文/原始响应/prompt。
+- 主 Agent 独立复跑（同命令，报告 `data/eval-reports/m4-rag-main-real`）：exit 0、`thresholds_met=true`、`gate=passed`；`recall_at_5=1.0`、`citation_accuracy=1.0`（10/10 micro）、`grounded_rate=1.0`、`abstention_rate=1.0`（3/3 `model_abstained`）、`false_answer_count=0`、`total_tokens=12381`（prompt 11458 + completion 923）；真实模型输出/引用数与 token 随运行自然波动，两次均通过冻结阈值。
 
 ## 逐题安全结果（无原始回答/无 prompt）
 

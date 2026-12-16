@@ -15,6 +15,7 @@
 - 模型：`provider=deepseek`、`model=deepseek-flash`、`thinking=disabled`（每场景 plan 调用全部 `ok`、`attempts=1`、thinking disabled）；`cost_cny=null`（pricing 未配置，不伪造成本）
 - embedding：`provider=siliconflow`、`model=BAAI/bge-m3`、`dimension=1024`；两场景 plan step `policy_retrieval.embedding` 与 runtime `policy_citations` 均为真实 BGE-M3 结果，引用含 active v1 `policy-v1-budget-cap#chunk-0`（无 v0）
 - 安全：报告写前/写后 scrub+自检通过；真实 DeepSeek/SiliconFlow key 不在报告中；无敏感凭据/JWT/鉴权头/key 片段/审批令牌字段；无临时 approval secret/admin token；无完整 PII；两场景 `evidence.sensitive_scan.passed=true`。
+- 主 Agent 独立复跑（同命令，报告 `data/eval-reports/m4b2-main-real`）：exit 0、`2/2 passed`、`gate=passed`；tokens happy 3891 / resume 7785，tool calls 6/10，checkpoints 9/14，browser sessions 1/2；两场景真实 BGE-M3 政策引用均含 `policy-v1-budget-cap#chunk-0` v1（+2 其他 active v1），报告 key 命中=false、无敏感串，`sensitive_scan` 2/2 通过（真实 token 随运行自然波动）。
 
 | 场景 | 结果 | 耗时 ms | tokens（prompt+completion） | tool_calls | checkpoints | browser sessions | resume | 真实政策引用 | 关键证据 |
 |---|---|---:|---|---:|---:|---:|---:|---|---|
