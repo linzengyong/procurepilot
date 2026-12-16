@@ -1561,6 +1561,7 @@ def run_ci_evaluation(
     mode: str = "ci",
     real_transport: httpx.BaseTransport | None = None,
     model_provider_override: ModelProvider | None = None,
+    rag_metrics: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool, Path, Path]:
     if repeat < 1:
         raise CiEnvironmentError("--repeat must be >= 1")
@@ -1884,6 +1885,7 @@ def run_ci_evaluation(
         scenario_count=len(scenarios),
         environment=environment,
         fragile_scenarios=[scenario.id for scenario in scenarios if scenario.fragile],
+        rag_metrics=rag_metrics,
     )
     gate_passed, _violations = attach_gate(report, gate)
     scrubbed = scrub_value(report, report_scrub_values)

@@ -1,10 +1,10 @@
-"""M5c real browser end-to-end acceptance check (offline, no .env, no real keys).
+"""M6a real browser end-to-end acceptance check (offline, no .env, no real keys).
 
 Starts a temporary SQLite fixture app, a temporary SQLite backend app with an
 injected deterministic scripted ModelProvider, fake embedding provider and
 temporary Chroma, Vite dev server, and drives the real UI with headless
 Chromium. All network traffic stays on 127.0.0.1; screenshots are written to
-``data/frontend-review/m5c/e2e-*.png`` (gitignored).
+``data/frontend-review/m6a/e2e-*.png`` (gitignored).
 
 Usage: uv run python scripts/check_frontend_e2e.py
 """
@@ -50,7 +50,7 @@ from fixture.config import Settings as FixtureSettings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = REPO_ROOT / "frontend"
-SCREENSHOT_DIR = REPO_ROOT / "data" / "frontend-review" / "m5c"
+SCREENSHOT_DIR = REPO_ROOT / "data" / "frontend-review" / "m6a"
 FRONTEND_URL = "http://127.0.0.1:5173"
 BACKEND_URL = "http://127.0.0.1:8000"
 SNAPSHOT_LABEL = "内置示例快照（已验证结果摘要，本地暂无评测报告）"
@@ -166,7 +166,7 @@ def _start_server(
     )
     server = uvicorn.Server(config)
     thread = threading.Thread(
-        target=server.run, name=f"m5c-e2e-{label}", daemon=True
+        target=server.run, name=f"m6a-e2e-{label}", daemon=True
     )
     thread.start()
     return server, thread
@@ -955,10 +955,10 @@ def _run_browser_flow(
     expect(eval_view).to_be_visible(timeout=15_000)
     expect(page.get_by_test_id("eval-summary")).to_be_visible(timeout=15_000)
     expect(page.get_by_test_id("eval-source")).to_contain_text(SNAPSHOT_LABEL)
-    expect(page.get_by_test_id("eval-summary")).to_contain_text("26/26")
+    expect(page.get_by_test_id("eval-summary")).to_contain_text("30/30")
     _assert(
-        page.get_by_test_id("scenario-row").count() == 26,
-        f"expected 26 scenario rows, got {page.get_by_test_id('scenario-row').count()}",
+        page.get_by_test_id("scenario-row").count() == 30,
+        f"expected 30 scenario rows, got {page.get_by_test_id('scenario-row').count()}",
     )
     _assert(
         page.get_by_test_id("rag-row").count() == 13,
@@ -971,6 +971,10 @@ def _run_browser_flow(
         "transient_model_parse_error_recover",
         "transient_model_server_error_recover_approved",
         "recovery_budget_resume_role_guard_approved",
+        "happy_runtime_shipping_invoice_approved",
+        "transient_model_rate_limit_recover_approved",
+        "transient_model_invalid_schema_recover_approved",
+        "recovery_duplicate_submit_idempotent",
     ):
         _assert(
             scenario_name in eval_text,
@@ -992,11 +996,11 @@ def _run_browser_flow(
         "eval source_label mismatch",
     )
     _assert(
-        eval_body.get("ci", {}).get("passed") == 26
-        and eval_body.get("ci", {}).get("total") == 26,
-        "eval CI summary should be 26/26",
+        eval_body.get("ci", {}).get("passed") == 30
+        and eval_body.get("ci", {}).get("total") == 30,
+        "eval CI summary should be 30/30",
     )
-    _assert(len(eval_body.get("scenarios", [])) == 26, "eval scenarios count")
+    _assert(len(eval_body.get("scenarios", [])) == 30, "eval scenarios count")
     _assert(len(eval_body.get("rag_cases", [])) == 13, "eval rag_cases count")
 
     # Prepare one pending run for viewport checks (draft only, no order).
@@ -1061,7 +1065,7 @@ def main() -> int:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-    temp_dir = Path(tempfile.mkdtemp(prefix="m5c-e2e-"))
+    temp_dir = Path(tempfile.mkdtemp(prefix="m6a-e2e-"))
     vite_process: subprocess.Popen[bytes] | None = None
     browser: Any = None
     servers: list[tuple[uvicorn.Server, threading.Thread]] = []
@@ -1239,12 +1243,12 @@ def main() -> int:
                 "travel abstained"
             ),
             (
-                "[e2e] eval snapshot: 26/26, scenario rows=26, RAG rows=13, "
+                "[e2e] eval snapshot: 30/30, scenario rows=30, RAG rows=13, "
                 "no charts"
             ),
             (
                 "[e2e] overflow checks passed at 1440x900, 1024x768, 768x1024; "
-                f"{len(screenshots)} e2e-*.png in data/frontend-review/m5c/"
+                f"{len(screenshots)} e2e-*.png in data/frontend-review/m6a/"
             ),
         ]
     except Exception as exc:  # noqa: BLE001 - CLI reports safe failure and exits non-zero

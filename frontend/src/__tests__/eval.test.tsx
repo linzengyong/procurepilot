@@ -23,7 +23,7 @@ describe('EvalView real summary', () => {
     api.install();
   });
 
-  it('fetches GET /api/eval/summary with loading state, renders 26 scenario rows and 13 RAG rows without charts', async () => {
+  it('fetches GET /api/eval/summary with loading state, renders 30 scenario rows and 13 RAG rows without charts', async () => {
     let resolveSummary: ((result: { status: number; body: unknown }) => void) | null = null;
     api.evalSummary = new Promise((resolve) => {
       resolveSummary = resolve;
@@ -50,7 +50,7 @@ describe('EvalView real summary', () => {
 
     const summary = within(evalView).getByTestId('eval-summary');
     expect(summary).toHaveTextContent('CI 场景通过');
-    expect(summary).toHaveTextContent('26/26');
+    expect(summary).toHaveTextContent('30/30');
     expect(summary).toHaveTextContent('Real acceptance');
     expect(summary).toHaveTextContent('2/2');
     expect(summary).toHaveTextContent('recall@5');
@@ -72,7 +72,7 @@ describe('EvalView real summary', () => {
     expect(source).toHaveTextContent('RAG：内置快照');
 
     const scenarioRows = within(evalView).getAllByTestId('scenario-row');
-    expect(scenarioRows).toHaveLength(26);
+    expect(scenarioRows).toHaveLength(30);
     const scenarioText = scenarioRows.map((row) => row.textContent ?? '').join('\n');
     for (const category of ['happy', 'rag', 'recovery', 'transient', 'safety', 'toctou']) {
       expect(scenarioText).toContain(category);
@@ -84,7 +84,11 @@ describe('EvalView real summary', () => {
     expect(scenarioText).toContain('transient_model_parse_error_recover');
     expect(scenarioText).toContain('transient_model_server_error_recover_approved');
     expect(scenarioText).toContain('recovery_budget_resume_role_guard_approved');
-    expect(scenarioText).toContain('652 ms');
+    expect(scenarioText).toContain('happy_runtime_shipping_invoice_approved');
+    expect(scenarioText).toContain('transient_model_rate_limit_recover_approved');
+    expect(scenarioText).toContain('transient_model_invalid_schema_recover_approved');
+    expect(scenarioText).toContain('recovery_duplicate_submit_idempotent');
+    expect(scenarioText).toContain('692 ms');
     expect(scenarioText).toContain('通过');
     expect(scenarioRows[0]).toHaveTextContent('—');
 
@@ -169,7 +173,7 @@ describe('EvalView real summary', () => {
     fireEvent.click(screen.getByTestId('eval-retry'));
     const evalView = await screen.findByTestId('eval-view');
     await within(evalView).findByTestId('eval-summary');
-    expect(within(evalView).getByTestId('eval-summary')).toHaveTextContent('26/26');
+    expect(within(evalView).getByTestId('eval-summary')).toHaveTextContent('30/30');
     expect(api.callsTo('GET', '/api/eval/summary')).toHaveLength(2);
   });
 

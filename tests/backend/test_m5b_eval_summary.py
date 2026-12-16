@@ -64,6 +64,7 @@ def _main_report(
     scope: str = "full",
     tokens: int | None = None,
     include_runs: bool = True,
+    schema_version: str = "1.0",
 ) -> dict[str, Any]:
     runs: list[dict[str, Any]] = []
     if include_runs:
@@ -111,7 +112,7 @@ def _main_report(
         "hidden": SENTINEL_EVIDENCE,
     }
     return {
-        "schema_version": "1.0",
+        "schema_version": schema_version,
         "mode": mode,
         "generated_at": generated_at,
         "environment": {
@@ -292,20 +293,23 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
     tmp_path: Path,
 ) -> None:
     snapshot_file = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
-    assert snapshot_file["ci"]["passed"] == 26
-    assert snapshot_file["ci"]["total"] == 26
+    assert snapshot_file["ci"]["passed"] == 30
+    assert snapshot_file["ci"]["total"] == 30
     assert snapshot_file["ci"]["gate_passed"] is True
+    assert snapshot_file["ci"]["invariant_violations"] == 0
     assert snapshot_file["ci"]["by_category"] == {
-        "happy": {"passed": 4, "total": 4},
+        "happy": {"passed": 5, "total": 5},
         "rag": {"passed": 5, "total": 5},
-        "recovery": {"passed": 4, "total": 4},
+        "recovery": {"passed": 5, "total": 5},
         "safety": {"passed": 6, "total": 6},
         "toctou": {"passed": 4, "total": 4},
-        "transient": {"passed": 3, "total": 3},
+        "transient": {"passed": 5, "total": 5},
     }
     assert snapshot_file["real"]["passed"] == 2
     assert snapshot_file["real"]["total"] == 2
-    assert len(snapshot_file["scenarios"]) == 26
+    assert snapshot_file["rag"]["mode"] == "real"
+    assert snapshot_file["rag"]["n_answerable"] == 10
+    assert len(snapshot_file["scenarios"]) == 30
     assert len(snapshot_file["rag_cases"]) == 13
     snapshot_scenario_names = {
         row["scenario"] for row in snapshot_file["scenarios"]
@@ -316,6 +320,10 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
         "transient_model_parse_error_recover",
         "transient_model_server_error_recover_approved",
         "recovery_budget_resume_role_guard_approved",
+        "happy_runtime_shipping_invoice_approved",
+        "transient_model_rate_limit_recover_approved",
+        "transient_model_invalid_schema_recover_approved",
+        "recovery_duplicate_submit_idempotent",
     } <= snapshot_scenario_names
     assert all(set(row) == SCENARIO_KEYS for row in snapshot_file["scenarios"])
     assert all(set(row) == RAG_CASE_KEYS for row in snapshot_file["rag_cases"])
@@ -366,16 +374,16 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
             assert payload["ci"]["source"] == "snapshot"
             assert payload["ci"]["report"] == "eval_summary_snapshot.json"
             assert payload["ci"]["mode"] == "ci"
-            assert payload["ci"]["passed"] == 26
-            assert payload["ci"]["total"] == 26
+            assert payload["ci"]["passed"] == 30
+            assert payload["ci"]["total"] == 30
             assert payload["ci"]["gate_passed"] is True
             assert payload["ci"]["by_category"] == {
-                "happy": {"passed": 4, "total": 4},
+                "happy": {"passed": 5, "total": 5},
                 "rag": {"passed": 5, "total": 5},
-                "recovery": {"passed": 4, "total": 4},
+                "recovery": {"passed": 5, "total": 5},
                 "safety": {"passed": 6, "total": 6},
                 "toctou": {"passed": 4, "total": 4},
-                "transient": {"passed": 3, "total": 3},
+                "transient": {"passed": 5, "total": 5},
             }
             assert payload["real"]["source"] == "snapshot"
             assert payload["real"]["passed"] == 2
@@ -389,7 +397,7 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
             assert payload["rag"]["abstained"] == 3
             assert payload["rag"]["embedding"]["model"] == "BAAI/bge-m3"
             assert payload["rag"]["answerer"]["model"] == "deepseek-flash"
-            assert len(payload["scenarios"]) == 26
+            assert len(payload["scenarios"]) == 30
             assert any(row["note"] == "probe-only" for row in payload["scenarios"])
             scenario_names = {row["scenario"] for row in payload["scenarios"]}
             assert {
@@ -398,6 +406,10 @@ def test_eval_summary_snapshot_fallback_endpoint_auth_headers_and_whitelist(
                 "transient_model_parse_error_recover",
                 "transient_model_server_error_recover_approved",
                 "recovery_budget_resume_role_guard_approved",
+                "happy_runtime_shipping_invoice_approved",
+                "transient_model_rate_limit_recover_approved",
+                "transient_model_invalid_schema_recover_approved",
+                "recovery_duplicate_submit_idempotent",
             } <= scenario_names
             assert len(payload["rag_cases"]) == 13
             assert payload["rag_cases"][0]["citation_hit"] is True
@@ -571,14 +583,14 @@ def test_eval_summary_mixed_local_and_snapshot_sections(tmp_path: Path) -> None:
         assert payload["source"] == "mixed"
         assert "混合" in payload["source_label"]
         assert payload["ci"]["source"] == "snapshot"
-        assert payload["ci"]["passed"] == 26
-        assert payload["ci"]["total"] == 26
+        assert payload["ci"]["passed"] == 30
+        assert payload["ci"]["total"] == 30
         assert payload["real"]["source"] == "snapshot"
         assert payload["real"]["passed"] == 2
         assert payload["rag"]["source"] == "local_report"
         assert payload["rag"]["report"] == "rag-ci"
         assert payload["rag"]["mode"] == "ci"
-        assert len(payload["scenarios"]) == 26
+        assert len(payload["scenarios"]) == 30
         assert payload["scenarios"][0]["scenario"] == "happy_approved_order"
         assert len(payload["rag_cases"]) == 2
         assert payload["rag_cases"][0]["category"] == "budget_cap"
@@ -596,8 +608,8 @@ def test_eval_summary_empty_and_broken_directory_falls_back_without_500(
     payload = build_eval_summary(settings)
     _assert_whitelist(payload)
     assert payload["source"] == "snapshot"
-    assert payload["ci"]["passed"] == 26
-    assert payload["ci"]["total"] == 26
+    assert payload["ci"]["passed"] == 30
+    assert payload["ci"]["total"] == 30
 
     # A directory containing only broken files still returns the snapshot.
     broken = tmp_path / "broken-reports"
@@ -611,6 +623,72 @@ def test_eval_summary_empty_and_broken_directory_falls_back_without_500(
     payload_broken = build_eval_summary(settings_broken)
     assert payload_broken["source"] == "snapshot"
     assert payload_broken["schema_version"] == "eval-summary-1.0"
+
+
+def test_eval_summary_accepts_schema_1_1_and_keeps_legacy_1_0_compat(
+    tmp_path: Path,
+) -> None:
+    reports = tmp_path / "schema-reports"
+    _write_json(
+        reports / "legacy-1-0" / "report.json",
+        _main_report(
+            mode="ci",
+            generated_at="2026-01-01T00:00:00+00:00",
+            passed=1,
+            total=2,
+            scenario_prefix="legacy",
+            schema_version="1.0",
+        ),
+    )
+    _write_json(
+        reports / "new-1-1" / "report.json",
+        _main_report(
+            mode="ci",
+            generated_at="2026-06-01T00:00:00+00:00",
+            passed=30,
+            total=30,
+            scenario_prefix="new30",
+            schema_version="1.1",
+        ),
+    )
+    with sqlite_backend(
+        tmp_path / "server-1-1", eval_reports_dir=str(reports)
+    ) as (client, _app, _fixture):
+        response = client.get("/api/eval/summary", headers=EMPLOYEE_HEADERS)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        _assert_whitelist(payload)
+        assert payload["ci"]["source"] == "local_report"
+        assert payload["ci"]["report"] == "new-1-1"
+        assert payload["ci"]["passed"] == 30
+        assert payload["ci"]["total"] == 30
+        assert [row["scenario"] for row in payload["scenarios"]] == [
+            "new30_one",
+            "new30_two",
+        ]
+
+    legacy_only = tmp_path / "legacy-reports"
+    _write_json(
+        legacy_only / "legacy-1-0" / "report.json",
+        _main_report(
+            mode="ci",
+            generated_at="2026-01-01T00:00:00+00:00",
+            passed=1,
+            total=2,
+            scenario_prefix="legacy",
+            schema_version="1.0",
+        ),
+    )
+    with sqlite_backend(
+        tmp_path / "server-legacy", eval_reports_dir=str(legacy_only)
+    ) as (client, _app, _fixture):
+        response = client.get("/api/eval/summary", headers=EMPLOYEE_HEADERS)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["ci"]["source"] == "local_report"
+        assert payload["ci"]["report"] == "legacy-1-0"
+        assert payload["ci"]["passed"] == 1
+        assert payload["ci"]["total"] == 2
 
 
 def test_eval_summary_uses_mtime_fallback_and_ignores_absolute_paths(

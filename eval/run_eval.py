@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 from eval.loader import (
     DEFAULT_GATE_PATH,
@@ -13,6 +14,7 @@ from eval.loader import (
     load_gate,
     load_scenarios,
 )
+from eval.report import RagReportLinkError, load_rag_report_link
 from eval.runner import (
     CiEnvironmentError,
     resolve_report_dir,
@@ -33,6 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report-dir", type=Path, default=None)
     parser.add_argument("--scenario-dir", type=Path, default=None)
     parser.add_argument("--tag", default=None)
+    parser.add_argument(
+        "--rag-report",
+        type=Path,
+        default=None,
+        help="optional rag-eval-1.0 report.json whose metrics are linked into metrics",
+    )
     return parser
 
 
@@ -48,6 +56,9 @@ def main(argv: list[str] | None = None) -> int:
         scenarios = load_scenarios(scenario_dir)
         selected = filter_scenarios(scenarios, mode=args.mode, tag=args.tag)
         gate = load_gate(DEFAULT_GATE_PATH)
+        rag_metrics: dict[str, Any] | None = None
+        if args.rag_report is not None:
+            rag_metrics = load_rag_report_link(args.rag_report)
         report_dir = resolve_report_dir(args.report_dir)
         report, gate_passed, json_path, md_path = run_ci_evaluation(
             selected,
@@ -55,8 +66,14 @@ def main(argv: list[str] | None = None) -> int:
             report_dir=report_dir,
             gate=gate,
             mode=args.mode,
+            rag_metrics=rag_metrics,
         )
-    except (ScenarioLoadError, GateLoadError, CiEnvironmentError) as exc:
+    except (
+        ScenarioLoadError,
+        GateLoadError,
+        CiEnvironmentError,
+        RagReportLinkError,
+    ) as exc:
         print(f"eval error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:
@@ -80,6 +97,18 @@ def main(argv: list[str] | None = None) -> int:
                     f"  {run.get('scenario_id')} repeat={run.get('repeat_index')} "
                     f"result={run.get('result')} duration_ms={run.get('duration_ms')}"
                 )
+    metrics_raw = report.get("metrics")
+    metrics: dict[str, Any] = metrics_raw if isinstance(metrics_raw, dict) else {}
+    print(
+        "metrics "
+        f"task_success_rate={metrics.get('task_success_rate')} "
+        f"tokens={metrics.get('tokens')} cost_cny={metrics.get('cost_cny')} "
+        f"tool_calls={metrics.get('tool_calls')} "
+        f"toctou_blocked={metrics.get('toctou_blocked')} "
+        f"rag_source_mode={metrics.get('rag_source_mode')} "
+        f"rag_gate_passed={metrics.get('rag_gate_passed')} "
+        f"not_collected={report.get('not_collected')}"
+    )
     print(f"gate={'passed' if gate_passed else 'failed'}")
     if not gate_passed:
         gate_obj = report.get("gate")
