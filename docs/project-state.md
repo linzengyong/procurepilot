@@ -2,9 +2,9 @@
 
 - 更新时间：2026-12-16
 - 仓库：`D:\workspace\procurepilot`
-- 当前分支：`main`（已推送至公开 GitHub 仓库 `linzengyong/procurepilot`；工作树在本 checkpoint 提交后干净）
-- 最新提交：`ec2aad3 chore: refresh detect-secrets baseline line numbers after workflow env`（其后为本 checkpoint 文档提交；此前 `7367725` 加 uv 下载超时/重试加固、`069498e` 记录 Actions 首批绿、`9331f80` 合并 PR #1 基线规范化）
-- 当前阶段：**M0–M6b 已完成并合并；MVP Gate 已通过（项目所有者 2026-12-16 确认签字，功能冻结，W8 后只修 bug/文档/性能）**。完整 Real Gate 与 RAG Real 人工实测通过、技术验收证据齐全；GitHub Actions 远程实跑 7/7 绿（`main` run `49826396665` @ `9331f80` 首次一次通过；后续 `49831264140` @ `ec2aad3`、`49834109369` @ `6867d67` 亦 7/7 success），合同 §12 第 1–6 条满足；项目所有者在对话中明确“我确认签字”，签字文档已记录（未代签）。**下一步：M7 呈现（README 第一屏/视频/2 篇博客/6 条简历 bullet/1 页速览/截图）→ M8 缓冲/模拟面试/AI-Native 报告/Release v0.1.0**；§12 第 7–8 条待 M7/M8 补齐。
+- 当前分支：`main`（已推送至公开 GitHub 仓库 `linzengyong/procurepilot`；工作树在本 checkpoint 提交后干净；本地演示服务已关闭，仅 n8n 容器运行，命名卷保留）
+- 最新提交：`054f347 docs: record project owner MVP Gate sign-off (2026-12-16)`（本 checkpoint 同步随后提交；此前 `6867d67` 同步绿、`ec2aad3` 基线行号、`7367725` uv 下载加固、`069498e` 记录 Actions 绿、`9331f80` 合并 PR #1）
+- 当前阶段：**M0–M6b 已完成并合并；MVP Gate 已通过（项目所有者 2026-12-16 确认签字，功能冻结，W8 后只修 bug/文档/性能）**。完整 Real Gate 与 RAG Real 人工实测通过、技术验收证据齐全；GitHub Actions 远程实跑 7/7 绿（`main` run `49826396665` @ `9331f80` 首次一次通过；后续 `49831264140` @ `ec2aad3`、`49834109369` @ `6867d67`、`49835531475` @ `054f347` 均 7/7 success），合同 §12 第 1–6 条满足；项目所有者在对话中明确“我确认签字”，签字文档已记录（未代签）。本地前端/后端/fixture/MySQL/Redis 已关闭（端口释放，保留卷 `.env` 未打印/入库）。**下一步：M7 呈现（README 第一屏/视频/2 篇博客/6 条简历 bullet/1 页速览/截图）→ M8 缓冲/模拟面试/AI-Native 报告/Release v0.1.0**；§12 第 7–8 条待 M7/M8 补齐。
 
 ## 1. 已完成的里程碑
 
@@ -85,7 +85,7 @@
 
 ### 立即：进入 M7 呈现（MVP Gate 已签字通过；功能冻结）
 
-- 签字（2026-12-16）与 GitHub Actions 均已闭环，无待用户处理的外部阻塞；本地演示可用 `scripts/check_frontend_e2e.py` 离线或本地 `.env` 真实配置启动（见 `docs/demo-90s.md`；当前已按本地 `.env` 启动 mysql/redis + fixture + backend + Vite dev 供查看）。
+- 签字（2026-12-16）与 GitHub Actions 均已闭环，无待用户处理的外部阻塞；本地演示服务当前已关闭，重新启动时可用 `scripts/check_frontend_e2e.py` 离线或按本地 `.env` 真实配置启动 `mysql/redis compose + fixture/backend/Vite dev`（见 `docs/demo-90s.md`；真实验收命令与记录见 `docs/eval/m6b-*.md`）。
 - M7 文档/视频/博客/简历 bullet 提交触发 CI 时保持 7/7 绿；secret-scan 需注意 `.secrets.baseline` 行号（改有基线条目的文件前避免行号漂移或在 Linux Python 3.12 容器重建基线）。
 
 ### M7：呈现（下一里程碑，功能冻结）
