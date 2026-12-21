@@ -28,7 +28,7 @@
 | 完整 Real 90/90、pass@1=1.0、pass^3=1.0、Hero 3/3、安全 18/18、0 未审批/0 重复/0 unknown 自动重提、unknown reconcile 3、TOCTOU 12、注入 3、预算观测 48/超限 0、tokens 133747、tool_calls 306、P95 5379.0 ms、cost null、false rejections null、双审计 valid 90/90、敏感扫描 90/90、90 runs 来源分布（13×3 / 7×3 / 10×3） | [`docs/eval/m6b-real-summary.md`](../eval/m6b-real-summary.md) |
 | RAG Real 13/13、四项 1.0、3/3 拒答、false_answer=0、tokens 12384、cost null | [`docs/eval/m6b-rag-real-summary.md`](../eval/m6b-rag-real-summary.md) |
 | 单元 445、MySQL 集成 30、前端 12 files/97 tests、布局/E2E/并发 PASS（M7 修复 SSE 瞬态待确认 bug 并补后端/前端回归各 1 条） | [`docs/project-state.md`](../project-state.md) §3、[`docs/handoff/M7.md`](../handoff/M7.md) |
-| Actions 7/7（M6b checkpoint run 49837387634；原 run 49826396665） | [Actions run 49837387634](https://github.com/linzengyong/procurepilot/actions/runs/49837387634) |
+| Actions 7/7（M7 main run 50850367107；PR #2 run 50849389786；M6b checkpoint run 49837387634） | [Actions run 50850367107](https://github.com/linzengyong/procurepilot/actions/runs/50850367107) |
 | 6 天 149 次提交（M0–M6b，2026-12-11→12-16）、MVP Gate 签字 | `git log` 历史、[`docs/eval/m6b-mvp-gate-signoff.md`](../eval/m6b-mvp-gate-signoff.md) |
 
 ## 按岗位侧重（可选调整，不改变事实）

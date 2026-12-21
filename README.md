@@ -7,7 +7,7 @@
 ![CI](https://img.shields.io/badge/CI-7%2F7%20success-0f766e.svg)
 ![Real Gate](https://img.shields.io/badge/Real%20Gate-90%2F90%20(30%20%C3%97%203)-0f766e.svg)
 
-> 公开仓库：<https://github.com/linzengyong/procurepilot> · 最新验证的 `main` CI run [49837387634](https://github.com/linzengyong/procurepilot/actions/runs/49837387634)（7/7 success）· MVP Gate 已于 2026-12-16 由项目所有者签字通过，功能冻结（后续只修 bug/文档/性能）。
+> 公开仓库：<https://github.com/linzengyong/procurepilot> · 最新验证的 `main` CI run [50850367107](https://github.com/linzengyong/procurepilot/actions/runs/50850367107)（M7 合并提交 `d786e4f`，7/7 success）· MVP Gate 已于 2026-12-16 由项目所有者签字通过，功能冻结（后续只修 bug/文档/性能）· M7 呈现材料已完成（2026-12-22）。
 
 ProcurePilot 让一个浏览器 Agent 在**受控商城**里完成“理解采购需求 → 比价推荐 → 政策校验 → 主管审批 → 提交订单 → 只读校验”的采购流程，并用**确定性策略、一次性审批凭据、服务端条件提交/幂等/只读对账、双审计哈希链**约束不可逆操作：**审批前不产生订单，员工不能自批，审批后状态变化不复用旧审批，响应丢失不重复下单，订单只交接为待付款，Agent 不执行支付，也不假装成功。**
 
@@ -58,7 +58,7 @@ ProcurePilot 把范围收窄到企业采购这一条有明确成功判据的流�
 | 预算 / 延迟 / token | 预算窗口观测 48 runs、token/秒超限 **0/0**；runtime tokens **133747**（observed 48 / missing 42）、tool_calls **306**、`p95_latency_ms=5379.0`、`p95_steps=15`；RAG Real 独立 tokens **12384**；`cost_cny=null`（定价未配置，不伪造 0） | 同上两份摘要 |
 | 审计与敏感扫描 | backend / fixture 双审计链 valid **90/90**；`sensitive_scan.passed=true` **90/90**；真实 RAG 报告敏感自检通过 | 同上 |
 | 项目测试基线 | 单元 **445 passed**（M6b 444 + M7 1 条 SSE 回归）；真实 MySQL/Redis/fixture/Chromium `pytest -m mysql` **30 passed**；前端 **12 files / 97 tests**（M7 修复 SSE 瞬态待确认 bug 并补 1 条回归测试）；typecheck/build；布局、真实 Chromium E2E、10 并发浏览器脚本通过 | [`docs/project-state.md`](docs/project-state.md) §3、[`docs/handoff/M6b.md`](docs/handoff/M6b.md) |
-| CI 远程实跑 | GitHub Actions `main` run [49837387634](https://github.com/linzengyong/procurepilot/actions/runs/49837387634)（head `f705044`）**7/7 success**：lint-type-unit / backend / mysql-integration / eval-ci / frontend / docker-build / secret-scan | Actions 运行记录 |
+| CI 远程实跑 | GitHub Actions `main` run [50850367107](https://github.com/linzengyong/procurepilot/actions/runs/50850367107)（M7 合并提交 `d786e4f`）**7/7 success**：lint-type-unit / backend / mysql-integration / eval-ci / frontend / docker-build / secret-scan；PR #2 run [50849389786](https://github.com/linzengyong/procurepilot/actions/runs/50849389786) 亦 7/7 success | Actions 运行记录 |
 
 ### 模型来源与诚实口径（请先读）
 

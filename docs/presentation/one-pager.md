@@ -29,7 +29,7 @@
 | RAG Real | **13/13**（10 可回答 + 3 无依据）：recall@5 / citation / grounded / abstention = **1.0 / 1.0 / 1.0 / 1.0**，3/3 拒答，false_answer=0 |
 | 用量/延迟 | runtime tokens **133747**、tool_calls **306**、P95 latency **5379.0 ms**、P95 steps **15**；RAG Real 另计 tokens **12384**；`cost_cny=null`（单价未配置） |
 | 审计/敏感扫描 | 双审计链 valid **90/90**，90/90 敏感扫描通过 |
-| 测试/CI | 单元 **445**、MySQL 集成 **30**、前端 **12 files / 97 tests**（均含 M7 1 条 SSE 瞬态状态回归）；GitHub Actions **7/7 success**（M6b checkpoint run 49837387634） |
+| 测试/CI | 单元 **445**、MySQL 集成 **30**、前端 **12 files / 97 tests**（均含 M7 1 条 SSE 瞬态状态回归）；GitHub Actions **7/7 success**（M7 main run 50850367107；PR #2 run 50849389786 亦 7/7） |
 
 **模型来源披露**：Real 90 runs = **13×3=39 真实模型**（9 runtime + 4 RAG probe-only）+ **7×3=21 `real_scripted` 确定性故障/攻击注入**（不调用真实 LLM）+ **10×3=30 不调用 LLM**。90/90 ≠ 90 次真实 LLM 调用；`cost_cny=null` 非零成本；`toctou_false_rejections=null` 非零误拒。
 
