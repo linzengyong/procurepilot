@@ -163,8 +163,13 @@ function deriveApprovalStatus(
   if (stopReason === 'price_changed' || stopReason === 'quote_version_mismatch') {
     return 'stale';
   }
-  if (decision === 'stale' || taskState === 'awaiting_user_confirmation') {
+  if (decision === 'stale') {
     return 'stale';
+  }
+  if (taskState === 'awaiting_user_confirmation') {
+    // Normal async creation briefly commits a headless-confirmation state before
+    // finish finalizes awaiting_approval; only quote-revalidation pauses are stale.
+    return null;
   }
   if (decision === 'rejected' || taskState === 'rejected') {
     if (reason === 'approval_expired' || stopReason === 'approval_expired') {
@@ -706,6 +711,8 @@ export function buildProgressItems(
     }
   }
   const taskState = run?.task_state;
+  const quoteStale =
+    run?.stop_reason === 'price_changed' || run?.stop_reason === 'quote_version_mismatch';
   if (taskState === 'awaiting_approval') {
     items.push({
       id: 'run-status',
@@ -713,12 +720,19 @@ export function buildProgressItems(
       title: '等待主管审批',
       detail: '批准前不会创建订单；超时默认拒绝',
     });
-  } else if (taskState === 'awaiting_user_confirmation') {
+  } else if (taskState === 'awaiting_user_confirmation' && quoteStale) {
     items.push({
       id: 'run-status',
       tone: 'waiting',
       title: '报价已变更，等待员工重新确认',
       detail: run?.stop_reason ?? undefined,
+    });
+  } else if (taskState === 'awaiting_user_confirmation') {
+    items.push({
+      id: 'run-status',
+      tone: 'waiting',
+      title: '正在完成草稿只读校验并准备审批卡',
+      detail: '完成后进入等待主管审批',
     });
   } else if (taskState === 'awaiting_payment' || taskState === 'completed') {
     items.push({

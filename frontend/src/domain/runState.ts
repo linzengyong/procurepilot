@@ -64,7 +64,6 @@ function snapshotIsStale(event: SnapshotPayload): boolean {
   const stopReason = event.run.stop_reason;
   return (
     decision === 'stale' ||
-    event.run.task_state === 'awaiting_user_confirmation' ||
     stopReason === 'price_changed' ||
     stopReason === 'quote_version_mismatch'
   );

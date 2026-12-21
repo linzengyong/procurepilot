@@ -1057,3 +1057,68 @@ def test_sse_stream_cancellation_cleans_up_without_hanging(tmp_path: Path) -> No
         started = time.monotonic()
         asyncio.run(cancel_after_first_event())
         assert time.monotonic() - started < 1.5
+
+
+def test_sse_transient_awaiting_user_confirmation_keeps_stream_until_finalize(
+    tmp_path: Path,
+) -> None:
+    with runtime_backend(
+        tmp_path / "sse-transient-confirmation",
+        settings_overrides={
+            "sse_poll_interval_seconds": 0.02,
+            "sse_heartbeat_interval_seconds": 5.0,
+            "sse_max_stream_seconds": 2.0,
+        },
+        background_runner=lambda run_id, actor, initial_state: None,
+    ) as (client, app, _fixture, _, _):
+        created = client.post(
+            "/api/agent/runs/async",
+            json={"task": "瞬态待确认不提前结束 SSE"},
+            headers=EMPLOYEE_HEADERS,
+        )
+        assert created.status_code == 202
+        run_id = created.json()["run_id"]
+
+        def set_state(task_state: str, stop_reason: str | None) -> None:
+            with app.state.session_factory() as session:
+                run = session.get(Run, run_id)
+                assert run is not None
+                run.task_state = task_state
+                run.run_status = "paused"
+                run.stop_reason = stop_reason
+                run.updated_at = now_iso()
+                session.commit()
+
+        def transition() -> None:
+            time.sleep(0.04)
+            # Normal async creation briefly passes through headless confirmation
+            # with a pending approval before finish finalizes awaiting_approval.
+            set_state("awaiting_user_confirmation", None)
+            time.sleep(0.16)
+            set_state("awaiting_approval", "awaiting_approval")
+
+        worker = threading.Thread(target=transition, daemon=True)
+        worker.start()
+        started = time.monotonic()
+        response = client.get(f"/api/runs/{run_id}/events", headers=FINANCE_HEADERS)
+        elapsed = time.monotonic() - started
+        worker.join(timeout=2.0)
+        assert response.status_code == 200
+        assert elapsed < 1.5
+        events, _comments = parse_sse(response.text)
+        assert [e.event for e in events] == [
+            "snapshot",
+            "snapshot",
+            "snapshot",
+            "done",
+        ]
+        assert [e.data["run"]["task_state"] for e in events[:3]] == [
+            "planning",
+            "awaiting_user_confirmation",
+            "awaiting_approval",
+        ]
+        assert events[1].data["run"]["stop_reason"] is None
+        assert events[1].data["run"]["run_status"] == "paused"
+        done = events[-1].data
+        assert done["task_state"] == "awaiting_approval"
+        assert done["stop_reason"] == "awaiting_approval"
