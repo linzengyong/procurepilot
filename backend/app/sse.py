@@ -388,6 +388,28 @@ class RunProjection:
     fingerprint: str
 
 
+def _is_stable_projection(projection: RunProjection) -> bool:
+    """Return True only for projections that should end the SSE stream.
+
+    ``awaiting_user_confirmation`` has two meanings: a transient headless
+    confirmation state during async run creation (before finish finalizes the
+    run to ``awaiting_approval``) and the durable quote-revalidation pause that
+    requires an employee reconfirm. Only the latter is stable; closing the
+    stream during the transient phase would leave clients stuck on a missing
+    final snapshot.
+    """
+    if projection.task_state not in STABLE_TASK_STATES:
+        return False
+    if projection.task_state == "awaiting_user_confirmation":
+        approval = projection.snapshot.get("approval")
+        decision = approval.get("decision") if isinstance(approval, Mapping) else None
+        return projection.stop_reason in {
+            "price_changed",
+            "quote_version_mismatch",
+        } or decision == "stale"
+    return True
+
+
 def load_projection(
     session_factory: sessionmaker[Session], run_id: str, after_step_no: int
 ) -> RunProjection | None:
@@ -511,7 +533,7 @@ async def run_event_stream(
     yield _snapshot_event(run_id, projection)
     last_emit = monotonic()
     last_fingerprint = projection.fingerprint
-    if projection.task_state in STABLE_TASK_STATES:
+    if _is_stable_projection(projection):
         yield _done_event(run_id, projection)
         return
 
@@ -535,7 +557,7 @@ async def run_event_stream(
             yield _snapshot_event(run_id, projection)
             last_fingerprint = projection.fingerprint
             last_emit = monotonic()
-        if projection.task_state in STABLE_TASK_STATES:
+        if _is_stable_projection(projection):
             yield _done_event(run_id, projection)
             return
         if monotonic() - last_emit >= heartbeat_interval:

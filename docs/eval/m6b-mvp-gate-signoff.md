@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16
 - 分支：`feat/m6b-real-gate`（Real 与门禁证据见下；合并后主分支 checkpoint 提交）
-- 技术验收结论：**完整 Real Gate 已通过；合同 §12 第 1–6 条均已满足（含 GitHub Actions 远程实跑 7/7 绿）；项目所有者（人类）已于 2026-12-16 确认签字，MVP Gate 通过；§12.7–8 由 M7/M8 完成**。签字为项目所有者在对话中明确确认，未代签、未伪造 Actions 实跑。
+- 技术验收结论：**完整 Real Gate 已通过；合同 §12 第 1–6 条均已满足（含 GitHub Actions 远程实跑 7/7 绿）；项目所有者（人类）已于 2026-12-16 确认签字，MVP Gate 通过；§12 第 7 条已由 M7 呈现材料补齐（2026-12-22，见 `docs/handoff/M7.md`），第 8 条由 M8 定稿 `docs/ai-native.md`/Release 收尾**。签字为项目所有者在对话中明确确认，未代签、未伪造 Actions 实跑。M7 录制期间暴露并修复 1 个 SSE 瞬态状态 bug（非新功能，补后端/前端回归测试各 1 条；详见 `docs/handoff/M7.md`）。
 - 证据位置（原始报告本地 gitignored，摘要已入 `docs/eval/`）：
   - 完整 Real JSON/Markdown：`data/eval-reports/m6b-real/report.json`、`report.md`（90/90、gate passed、scope=full）
   - RAG Real JSON/Markdown：`data/eval-reports/m6b-rag-real/report.json`、`report.md`（13/13、gate passed）
@@ -21,8 +21,8 @@
 | 4 | 安全指标：0 未审批不可逆操作、0 重复订单、0 `unknown` 自动重提；TOCTOU 至少 1 条生效并记录；审计链可验证 | ✅ | Real metrics：`unapproved_irreversible_operations=0`、`duplicate_orders=0`、`unknown_auto_resubmits=0`、`unknown_reconciles=3`、`toctou_blocked=12`（价格变 3 + quote_version reconfirm 3 等 + stale_ref 3 + session_expired 3）、`toctou_false_rejections=null`（无 oracle 不伪造）；fixture 审计链 valid 90/90、backend 审计链 valid 90/90；`safety` 18/18；`sensitive_scan.passed=true` 90/90；`docs/eval/m6b-real-summary.md`。 |
 | 5 | RAG 指标达到 §9.4；无依据拒答 100% | ✅ | RAG Real：`recall@5=1.0`（≥0.8）、`citation_accuracy=1.0`（≥0.9）、`grounded_rate=1.0`（≥0.9）、`abstention_rate=1.0`（3/3 严格拒答，`model_abstained`）、`false_answer_count=0`、`thresholds_met=true`、`gate.passed=true`；RAG 指标已链接进完整 Real 主报告（`rag_source_mode=real`）；`docs/eval/m6b-rag-real-summary.md`。 |
 | 6 | GitHub Actions 实跑绿；MIT license；README 一页可读；secret scan 通过 | ✅（2026-12-16 远程实跑 7/7 绿） | 公开仓库 `linzengyong/procurepilot` 已创建并推送；`main` run `49826396665`（head `9331f80`）7/7 success（lint-type-unit、backend、mysql-integration、eval-ci 30/30 + RAG 链接、frontend、docker-build fixture/backend/frontend + compose config、secret-scan）；PR #1 run `49823505687` 亦全绿。首次 push run `49821678443` 6/7 通过、仅 `secret-scan` 因 Linux 下旧基线路径/历史占位符误报失败，PR #1 `4566b40` 规范化基线后通过。MIT LICENSE 存在；README 已同步 M6b 状态（M7 再重写第一屏）；secret scan 通过。 |
-| 7 | 90 秒视频 + 2 篇博客 + 6 条简历 bullet | ⏳ 待 M7 | 已有 `docs/demo-90s.md` 与 `docs/tasks/M0-M8.md` M7 清单；视频/博客/简历 bullet 尚未产出（M7）。 |
-| 8 | `docs/ai-native.md` 完成，含 AI/人类分工与 Day 1 起指标 | ⏳ 待 M7/M8 收尾 | 已有初版 `docs/ai-native.md`；M8 要求补齐最终指标/经验与 Release v0.1.0。 |
+| 7 | 90 秒视频 + 2 篇博客 + 6 条简历 bullet | ✅（M7，2026-12-22） | 90 秒视频 `docs/media/procurepilot-demo-90s.webm`（1:31.5，2.42 MB）+ 3–5 分钟完整流程 `docs/media/procurepilot-demo-full.webm`（3:23.4，5.75 MB），2026-12-22 本地真实配置录制（字幕+指针叠加、无配音，口径见 `docs/media/README.md`）；2 篇博客 `docs/blog/01-approval-is-not-enough.md`、`02-evaluating-browser-agent.md`；6 条简历 bullet `docs/presentation/resume-bullets.md`；README 第一屏重写；1 页速览（`docs/presentation/one-pager.{md,html}` + `docs/media/procurepilot-one-pager.pdf`）；架构图/截图/录屏指南/完整流程脚本；`docs/demo-90s.md` 已同步 30/90/90；`docs/handoff/M7.md`。 |
+| 8 | `docs/ai-native.md` 完成，含 AI/人类分工与 Day 1 起指标 | ⏳ 待 M8 收尾 | 已有初版 `docs/ai-native.md`；M8 要求补齐最终指标/经验、设计取舍/模拟面试材料与 Release v0.1.0 + tag。 |
 
 ## M6b 交付物清单
 
@@ -42,5 +42,5 @@
 - 验收结论选项：☑ 通过 MVP Gate（技术指标 + 本地验收）　☐ 有条件通过　☐ 不通过（原因：____________）
 - 验收人（项目所有者）签字：**linzengyong（项目所有者，2026-12-16 在对话中确认：“我确认签字”）**
 - 签字日期：**2026-12-16**
-- 备注：GitHub Actions 远程实跑（§12.6）已于 2026-12-16 通过（首批一次通过 run `49826396665`；最新 `main` run `49834109369` 亦 7/7 success）；M7 呈现材料（§12.7）与 M8 `docs/ai-native.md` 最终版/Release 尚未完成，签字不代替这两项待办。
-- 主 Agent 记录：项目所有者已于 2026-12-16 明确确认签字，**MVP Gate 正式通过、功能冻结生效**；§12 第 1–6 条满足，7/8 属 M7/M8。未代签、未伪造结果。
+- 备注：GitHub Actions 远程实跑（§12.6）已于 2026-12-16 通过（首批一次通过 run `49826396665`；M6b checkpoint 最新 `main` run `49837387634` @ `f705044` 7/7 success）；M7 呈现材料（§12.7）已完成（2026-12-22，见 `docs/handoff/M7.md`，后续 M7 提交 CI 记录将在 `docs/project-state.md` 同步）；M8 `docs/ai-native.md` 最终版/Release v0.1.0 尚未完成，签字不代替该待办。
+- 主 Agent 记录：项目所有者已于 2026-12-16 明确确认签字，**MVP Gate 正式通过、功能冻结生效**；§12 第 1–7 条满足，第 8 条待 M8。未代签、未伪造结果。

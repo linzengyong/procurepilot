@@ -54,6 +54,7 @@ import {
   makePolicyAbstainResponse,
   makePolicyGroundedResponse,
   makeRecommendation,
+  makeRun,
   makeRejectedSnapshot,
   makeStaleSnapshot,
   makeStep,
@@ -275,6 +276,30 @@ describe('run state reducer and view mapping', () => {
     expect(approvedView?.approvedBy).toBe('manager');
     expect(mapRunStateToApprovalView(makeActiveState(makePausedBudgetSnapshot()))).toBeNull();
     expect(mapRunStateToApprovalView(makeActiveState(makeFailedSnapshot()))).toBeNull();
+  });
+
+  it('does not treat transient headless confirmation as stale before awaiting_approval', () => {
+    const transient = makePendingSnapshot({
+      run: makeRun({
+        task_state: 'awaiting_user_confirmation',
+        run_status: 'paused',
+        stop_reason: null,
+      }),
+    });
+    const transientState = makeActiveState(transient);
+    expect(mapRunStateToApprovalView(transientState)).toBeNull();
+    const transientItems = buildProgressItems(
+      transientState.run,
+      makePendingSteps(),
+      'streaming',
+    );
+    expect(transientItems.some((item) => item.title.includes('准备审批卡'))).toBe(true);
+    expect(transientItems.some((item) => item.title.includes('报价已变更'))).toBe(false);
+
+    const staleState = makeActiveState(makeStaleSnapshot());
+    expect(mapRunStateToApprovalView(staleState)?.status).toBe('stale');
+    const staleItems = buildProgressItems(staleState.run, makePendingSteps(), 'done');
+    expect(staleItems.some((item) => item.title.includes('报价已变更'))).toBe(true);
   });
 
   it('maps recommendation/card/draft into a real product view without fabricating missing data', () => {
