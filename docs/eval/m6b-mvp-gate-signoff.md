@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16
 - 分支：`feat/m6b-real-gate`（Real 与门禁证据见下；合并后主分支 checkpoint 提交）
-- 技术验收结论：**完整 Real Gate 已通过；合同 §12 第 1–6 条均已满足（含 GitHub Actions 远程实跑 7/7 绿）；项目所有者（人类）已于 2026-12-16 确认签字，MVP Gate 通过；§12 第 7 条已由 M7 呈现材料补齐（2026-12-22，见 `docs/handoff/M7.md`），第 8 条由 M8 定稿 `docs/ai-native.md`/Release 收尾**。签字为项目所有者在对话中明确确认，未代签、未伪造 Actions 实跑。M7 录制期间暴露并修复 1 个 SSE 瞬态状态 bug（非新功能，补后端/前端回归测试各 1 条；详见 `docs/handoff/M7.md`）。
+- 技术验收结论：**完整 Real Gate 已通过；合同 §12 第 1–8 条均已满足（含 GitHub Actions 远程实跑 7/7 绿；第 7 条 M7 呈现材料 2026-12-22，第 8 条 M8 `docs/ai-native.md` 定稿 + Release v0.1.0 2026-12-22）；项目所有者（人类）已于 2026-12-16 确认签字，MVP Gate 通过**。签字为项目所有者在对话中明确确认，未代签、未伪造 Actions 实跑。M7 录制期间暴露并修复 1 个 SSE 瞬态状态 bug（非新功能，补后端/前端回归测试各 1 条；详见 `docs/handoff/M7.md`）。M8 仅文档/发布，无功能变更（详见 `docs/handoff/M8.md`）。
 - 证据位置（原始报告本地 gitignored，摘要已入 `docs/eval/`）：
   - 完整 Real JSON/Markdown：`data/eval-reports/m6b-real/report.json`、`report.md`（90/90、gate passed、scope=full）
   - RAG Real JSON/Markdown：`data/eval-reports/m6b-rag-real/report.json`、`report.md`（13/13、gate passed）
@@ -22,7 +22,7 @@
 | 5 | RAG 指标达到 §9.4；无依据拒答 100% | ✅ | RAG Real：`recall@5=1.0`（≥0.8）、`citation_accuracy=1.0`（≥0.9）、`grounded_rate=1.0`（≥0.9）、`abstention_rate=1.0`（3/3 严格拒答，`model_abstained`）、`false_answer_count=0`、`thresholds_met=true`、`gate.passed=true`；RAG 指标已链接进完整 Real 主报告（`rag_source_mode=real`）；`docs/eval/m6b-rag-real-summary.md`。 |
 | 6 | GitHub Actions 实跑绿；MIT license；README 一页可读；secret scan 通过 | ✅（2026-12-16 远程实跑 7/7 绿） | 公开仓库 `linzengyong/procurepilot` 已创建并推送；`main` run `49826396665`（head `9331f80`）7/7 success（lint-type-unit、backend、mysql-integration、eval-ci 30/30 + RAG 链接、frontend、docker-build fixture/backend/frontend + compose config、secret-scan）；PR #1 run `49823505687` 亦全绿。首次 push run `49821678443` 6/7 通过、仅 `secret-scan` 因 Linux 下旧基线路径/历史占位符误报失败，PR #1 `4566b40` 规范化基线后通过。MIT LICENSE 存在；README 已同步 M6b 状态（M7 再重写第一屏）；secret scan 通过。 |
 | 7 | 90 秒视频 + 2 篇博客 + 6 条简历 bullet | ✅（M7，2026-12-22） | 90 秒视频 `docs/media/procurepilot-demo-90s.webm`（1:31.5，2.42 MB）+ 3–5 分钟完整流程 `docs/media/procurepilot-demo-full.webm`（3:23.4，5.75 MB），2026-12-22 本地真实配置录制（字幕+指针叠加、无配音，口径见 `docs/media/README.md`）；2 篇博客 `docs/blog/01-approval-is-not-enough.md`、`02-evaluating-browser-agent.md`；6 条简历 bullet `docs/presentation/resume-bullets.md`；README 第一屏重写；1 页速览（`docs/presentation/one-pager.{md,html}` + `docs/media/procurepilot-one-pager.pdf`）；架构图/截图/录屏指南/完整流程脚本；`docs/demo-90s.md` 已同步 30/90/90；`docs/handoff/M7.md`。 |
-| 8 | `docs/ai-native.md` 完成，含 AI/人类分工与 Day 1 起指标 | ⏳ 待 M8 收尾 | 已有初版 `docs/ai-native.md`；M8 要求补齐最终指标/经验、设计取舍/模拟面试材料与 Release v0.1.0 + tag。 |
+| 8 | `docs/ai-native.md` 完成，含 AI/人类分工与 Day 1 起指标 | ✅（M8，2026-12-22） | `docs/ai-native.md` 定稿：角色/工作流、指标表（未采集项明确“未采集”，另列 git 可复核事实与代理值）、8 项缺陷/review 发现台账（含 1 项合并后暴露的 SSE 瞬态 bug）、AI/人类分工、经验与团队建议；配套 `docs/design/tradeoffs.md`、`docs/interview/mock-interview-qa.md`、`CHANGELOG.md`、`docs/release-notes-v0.1.0.md`、`docs/handoff/M8.md`；`v0.1.0` annotated tag + GitHub Release：<https://github.com/linzengyong/procurepilot/releases/tag/v0.1.0>；Release Notes 含真实结果、模型来源与限制披露。 |
 
 ## M6b 交付物清单
 
@@ -42,5 +42,5 @@
 - 验收结论选项：☑ 通过 MVP Gate（技术指标 + 本地验收）　☐ 有条件通过　☐ 不通过（原因：____________）
 - 验收人（项目所有者）签字：**linzengyong（项目所有者，2026-12-16 在对话中确认：“我确认签字”）**
 - 签字日期：**2026-12-16**
-- 备注：GitHub Actions 远程实跑（§12.6）已于 2026-12-16 通过（首批一次通过 run `49826396665`；M6b checkpoint 最新 `main` run `49837387634` @ `f705044` 7/7 success）；M7 呈现材料（§12.7）已完成（2026-12-22，见 `docs/handoff/M7.md`，后续 M7 提交 CI 记录将在 `docs/project-state.md` 同步）；M8 `docs/ai-native.md` 最终版/Release v0.1.0 尚未完成，签字不代替该待办。
-- 主 Agent 记录：项目所有者已于 2026-12-16 明确确认签字，**MVP Gate 正式通过、功能冻结生效**；§12 第 1–7 条满足，第 8 条待 M8。未代签、未伪造结果。
+- 备注：GitHub Actions 远程实跑（§12.6）已于 2026-12-16 通过（首批一次通过 run `49826396665`；后续 M7 PR #2 `50849389786`、main `50850367107`、checkpoint `50852297126`、README PR #3 `50854661378`/`50855695653` 均 7/7 success；M8 PR #4 见 `docs/project-state.md`）；M7 呈现材料（§12.7）与 M8 `docs/ai-native.md` 定稿/Release v0.1.0（§12.8）均已完成并记录于 `docs/project-state.md`。
+- 主 Agent 记录：项目所有者已于 2026-12-16 明确确认签字，**MVP Gate 正式通过、功能冻结生效**；合同 §12 第 1–8 条全部满足，v0.1.0 已发布；未代签、未伪造结果。
