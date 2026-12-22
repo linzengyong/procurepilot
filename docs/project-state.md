@@ -2,9 +2,9 @@
 
 - 更新时间：2026-12-22
 - 仓库：`D:\workspace\procurepilot`
-- 当前分支：`docs/cleanup-personal-materials`（基于 `main` `09e41f5`；文档整理：从公开 docs 移除个人求职类材料；PR 合并后更新本行）
-- 最新提交（基线）：`09e41f5 docs: sync final v0.1.0 release checkpoint`（`v0.1.0` annotated tag 指向 `743ffe1`；此前 `743ffe1` M8 合并、`7f4c576` M8 文档/发布材料、`a05f6a2` README 开源化 PR #3、`d786e4f` M7 合并、`4a51ce7` SSE 瞬态修复、`073a2ce` M7 呈现包、`f705044` M6b/签字 checkpoint 等）
-- 当前阶段：**M0–M8 已完成；MVP Gate 已通过（项目所有者 2026-12-16 确认签字）；`v0.1.0` 已发布（2026-12-22，annotated tag 指向 `743ffe1` + GitHub Release：<https://github.com/linzengyong/procurepilot/releases/tag/v0.1.0>）；合同 §12 第 1–8 条全部满足；功能冻结仍生效（只修 bug/文档/性能，新想法进 `docs/post-mvp.md`）；2026-12-22 正在整理公开 docs（移除个人求职类材料，不改变产品/测试/阈值/Release）**。完整 Real Gate（90/90）与 RAG Real（13/13）人工实测通过、技术验收证据齐全；GitHub Actions 远程实跑 PR #2 `50849389786`、main `50850367107`、M7 checkpoint `50852297126`、README PR #3 `50854661378`/`50855695653`、M8 PR #4 `51044335280`、main `51045489050` 均 7/7 success。M7 真实录制暴露并修复 1 个 SSE/前端瞬态 `awaiting_user_confirmation` 状态 bug（非新功能，后端/前端各补 1 条回归测试）；M8 仅文档/发布，无数值/功能/依赖/迁移变更。当前基线 unit 445 / MySQL 30 / frontend 97。本地前端/后端/fixture/MySQL/Redis 已关闭（端口释放，保留卷；`.env` 未打印/入库）。**下一步：维护与 Post-MVP（按 `docs/post-mvp.md`，不在 v0.1.x 冻结范围内加功能）**。
+- 当前分支：`main`（已推送至公开 GitHub 仓库 `linzengyong/procurepilot`；M0–M8 已完成，v0.1.0 已发布；2026-12-22 docs 整理已合并 PR #5；工作树在本 checkpoint 提交后干净；本地演示服务已关闭，仅 n8n 容器运行，命名卷保留）
+- 最新提交：`0a472c1 Merge pull request #5 from linzengyong/docs/cleanup-personal-materials`（含 `c73fbd2` `docs: remove personal job-application materials from public docs`；`v0.1.0` annotated tag 仍指向 `743ffe1`，本 checkpoint 同步随后提交；此前 `09e41f5` 最终 v0.1.0 checkpoint、`743ffe1` M8 合并、`a05f6a2` README 开源化 PR #3、`d786e4f` M7 合并等）
+- 当前阶段：**M0–M8 已完成；MVP Gate 已通过（项目所有者 2026-12-16 确认签字）；`v0.1.0` 已发布（2026-12-22，annotated tag 指向 `743ffe1` + GitHub Release：<https://github.com/linzengyong/procurepilot/releases/tag/v0.1.0>）；合同 §12 第 1–8 条全部满足；功能冻结仍生效（只修 bug/文档/性能，新想法进 `docs/post-mvp.md`）；2026-12-22 公开 docs 整理已合并（PR #5：移除个人求职类材料，不改变产品/测试/阈值/Release）**。完整 Real Gate（90/90）与 RAG Real（13/13）人工实测通过、技术验收证据齐全；GitHub Actions 远程实跑 PR #2 `50849389786`、main `50850367107`、M7 checkpoint `50852297126`、README PR #3 `50854661378`/`50855695653`、M8 PR #4 `51044335280`、main `51045489050` 均 7/7 success。M7 真实录制暴露并修复 1 个 SSE/前端瞬态 `awaiting_user_confirmation` 状态 bug（非新功能，后端/前端各补 1 条回归测试）；M8 仅文档/发布，无数值/功能/依赖/迁移变更。当前基线 unit 445 / MySQL 30 / frontend 97。本地前端/后端/fixture/MySQL/Redis 已关闭（端口释放，保留卷；`.env` 未打印/入库）。**下一步：维护与 Post-MVP（按 `docs/post-mvp.md`，不在 v0.1.x 冻结范围内加功能）**。
 
 ## 1. 已完成的里程碑
 
@@ -65,7 +65,7 @@
 - **文档整理（移除个人求职类材料；docs-only；2026-12-22）**：
   - 移除文件：`docs/presentation/resume-bullets.md`、`one-pager.md`、`one-pager.html`、`docs/presentation/README.md`、`docs/interview/mock-interview-qa.md`、`docs/media/procurepilot-one-pager.pdf`；`docs/presentation/` 中演示脚本/录屏指南迁移为 `docs/demo-full-flow.md`、`docs/recording-guide.md`。
   - 链接/表述清理：README、`docs/demo-90s.md`、`docs/media/README.md`、`docs/release-notes-v0.1.0.md`、`docs/mvp-contract.md`（v0.2 非范围性整理，删除求职向章节/表述，范围/阈值/验收语义不变）、`docs/tasks/*`、`docs/handoff/M7.md`、`docs/handoff/M8.md`、`docs/eval/m6b-mvp-gate-signoff.md`、`docs/design/tradeoffs.md`、`docs/ai-native.md`、`docs/adr/0001-0004`、`docs/design/m5-ui.md`、`docs/eval/m6b-real-summary.md`、`docs/project-state.md`、`AGENTS.md` 等；无代码/测试/依赖/迁移/阈值/场景/Release 内容变更（v0.1.0 tag 不移动）。
-  - 验证：全量文档相对链接检查无缺失；`git diff --cached --check` 通过；Linux Python 3.12 容器 `detect-secrets-hook` exit 0；GitHub Actions PR/合并后 main 7/7（待补实际 run id）。
+  - 验证：全量 tracked Markdown 相对链接检查 78 files 缺失 0；`git diff --cached --check` 通过；Linux Python 3.12 容器 `detect-secrets-hook --baseline .secrets.baseline $(git ls-files)` exit 0（`.secrets.baseline` 未变）；GitHub Actions PR #5 run `51051664820` **7/7 success**、合并后 `main` run `51052595492`（head `0a472c1`）**7/7 success**（lint-type-unit、backend、mysql-integration、eval-ci、frontend、docker-build、secret-scan）。`v0.1.0` tag 未移动。
 - **M8**（仅文档/发布；2026-12-22）：
   - 内容：`docs/ai-native.md` 定稿、`docs/design/tradeoffs.md`、`CHANGELOG.md`、`docs/release-notes-v0.1.0.md`、`docs/handoff/M8.md`、`docs/eval/m6b-mvp-gate-signoff.md` §12.8 ✅、`docs/project-state.md`、`AGENTS.md` 阶段、`README.md` Release/Changelog/Design tradeoffs 链接；无代码/测试/依赖/迁移/阈值变更（unit 445 / MySQL 30 / frontend 97 基线不变，由 CI 复验）。
   - 静态：README/Release Notes/docs 相对链接检查无缺失；`git diff --check` 通过；Linux Python 3.12 `detect-secrets-hook --baseline .secrets.baseline $(git ls-files)` exit 0（`.secrets.baseline` 未变；Windows 工作区容器需 `GIT_CONFIG core.autocrlf=true`）。
@@ -116,7 +116,7 @@
 ### 已完成：M8 缓冲 + Release（v0.1.0 已发布；合同 §12 1–8 全部满足；docs 整理完成）
 
 - M8 交付物：`docs/ai-native.md` 定稿（含 Day 1 未采集项、git 代理事实、8 项缺陷台账、AI/人类分工、经验教训）、`docs/design/tradeoffs.md`、`CHANGELOG.md`、`docs/release-notes-v0.1.0.md`、`docs/handoff/M8.md`；`v0.1.0` annotated tag + GitHub Release：<https://github.com/linzengyong/procurepilot/releases/tag/v0.1.0>。
-- README 已按开源视角重写（PR #3 `a05f6a2`）；2026-12-22 docs 整理已移除个人求职类材料（resume bullets、mock interview Q&A、one-pager 等），演示脚本/录屏指南迁至 `docs/demo-full-flow.md`/`docs/recording-guide.md`；签字/checkpoint 等工程记录保留在 docs 供追溯，不在首页展示。
+- README 已按开源视角重写（PR #3 `a05f6a2`）；2026-12-22 docs 整理（PR #5 `0a472c1`，PR run `51051664820` / main run `51052595492` 7/7）已移除个人求职类材料（resume bullets、mock interview Q&A、one-pager 等），演示脚本/录屏指南迁至 `docs/demo-full-flow.md`/`docs/recording-guide.md`；签字/checkpoint 等工程记录保留在 docs 供追溯，不在首页展示。
 - PR #4 / 合并后 main CI 与最终 checkpoint 记录见本节下方或 `docs/handoff/M8.md` / GitHub Actions；无待用户处理的外部阻塞。
 - 本地服务保持关闭（仅 n8n 运行，命名卷保留）；重新启动用 `scripts/check_frontend_e2e.py` 离线或按 `docs/demo-90s.md` §0-B；要录配音版见 `docs/recording-guide.md`。
 - 后续维护规则：功能冻结仍生效；只修 bug/文档/性能；新想法写入 `docs/post-mvp.md`；修改阈值需 ADR；新增依赖需人类批准；`.env` 绝不读取/打印/写入输出/提交；Real 验收仅人工执行，不进 CI；secret-scan 注意 `.secrets.baseline` 行号（改带基线条目文件避免行号漂移或在 Linux Python 3.12 容器重建）。
