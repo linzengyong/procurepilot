@@ -2,6 +2,12 @@
 
 All notable changes to ProcurePilot are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [Semantic Versioning](https://semver.org/) with the caveat that this is a bounded reference implementation (fixture marketplaces, demo identity, no payment automation).
 
+## [Unreleased]
+
+### Changed
+
+- **Public docs cleanup**: removed non-project personal career materials (job-application-oriented documents) from the public `docs/` tree; moved demo scripts and recording guide to `docs/demo-full-flow.md` and `docs/recording-guide.md`; cleaned related links and wording and removed personal environment paths from ADRs. No product, test, dependency, threshold, or evaluation changes; the `v0.1.0` tag is unchanged.
+
 ## [v0.1.0] - 2026-12-22
 
 First public release of **ProcurePilot**, a governed browser agent for enterprise procurement, with a **safety + evaluation** focus.

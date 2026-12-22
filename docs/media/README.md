@@ -1,6 +1,6 @@
 # M7 媒体资产说明
 
-> 本目录是投递/演示用成片与截图（已入库、控制体积）。原始 1440×900 录屏、临时截图与日志保存在 gitignored 的 `data/frontend-review/m7/`，不提交。
+> 本目录是演示用成片与截图（已入库、控制体积）。原始 1440×900 录屏、临时截图与日志保存在 gitignored 的 `data/frontend-review/m7/`，不提交。
 
 ## 资产清单
 
@@ -9,7 +9,6 @@
 | [`procurepilot-demo-90s.webm`](procurepilot-demo-90s.webm) | 1280×800 · VP9 WebM · CRF 36 · **1:31.5** · 2.42 MB | 90 秒速览：示例任务/审批卡 → 主管批准/结果卡 → TOCTOU 故障注入 stale → 同 run reconfirm 再批准 → 评测 30/90/13；屏幕字幕 + 指针标记，无配音 |
 | [`procurepilot-demo-full.webm`](procurepilot-demo-full.webm) | 1280×800 · VP9 WebM · CRF 36 · **3:23.4** · 5.75 MB | 3–5 分钟完整流程：工作台、政策引用、只读运行图回放/列表、政策问答（有依据/拒答）、拒绝 + XSS 字面渲染、TOCTOU stale/reconfirm、评测视图；屏幕字幕 + 指针标记，无配音 |
 | [`architecture.svg`](architecture.svg) / [`architecture.png`](architecture.png) | 1440×930 | 架构图源文件（SVG）与 PNG 版本；数字来源见 `docs/eval/m6b-*.md` 与 `docs/eval/m6-ci-summary.md` |
-| [`procurepilot-one-pager.pdf`](procurepilot-one-pager.pdf) | A4 单页 PDF | 项目速览打印版（源：`docs/presentation/one-pager.html` / `.md`） |
 | [`screenshots/`](screenshots/) | 1440×900 PNG ×11 | 干净界面截图（无字幕遮罩），取自 2026-12-22 完整流程真实本地录制 |
 
 ### 截图清单（`screenshots/`）
@@ -37,7 +36,7 @@
   - 评测页来源：本地最新评测报告（`m6a-main-ci` CI 30/30、`m6b-real` Real 90/90 scope full、`m6b-rag-real` RAG Real 13 题；报告生成于 2026-12-16，原始文件在本地 gitignored `data/eval-reports/`）。
 - 两段视频均由 [`scripts/record_demo.py`](../../scripts/record_demo.py) 自动录制：
   - 页面像素录制（无头 Chromium `record_video`），原始输出 1440×900 VP9；用 Playwright 自带 ffmpeg 压到 1280×800 CRF 36（仅用于减小仓库体积；Playwright 精简 ffmpeg 只支持 VP9/WebM，不转 MP4/GIF）；
-  - 屏幕字幕与环境标签（`真实本地配置 · DeepSeek deepseek-flash + SiliconFlow BGE-M3 · 真实 Chromium/MySQL/Redis/fixture`）、指针圆点与点击涟漪由录制脚本在页面 DOM 注入（位于 React 根之外、仅录制期存在；截图时隐藏遮罩），**不修改产品功能/应用代码**；成片**无配音**，可按 [`docs/presentation/recording-guide.md`](../presentation/recording-guide.md) 人工录屏 + 配音替换/补充；
+  - 屏幕字幕与环境标签（`真实本地配置 · DeepSeek deepseek-flash + SiliconFlow BGE-M3 · 真实 Chromium/MySQL/Redis/fixture`）、指针圆点与点击涟漪由录制脚本在页面 DOM 注入（位于 React 根之外、仅录制期存在；截图时隐藏遮罩），**不修改产品功能/应用代码**；成片**无配音**，可按 [`docs/recording-guide.md`](../recording-guide.md) 人工录屏 + 配音替换/补充；
   - 视频中真实模型在合规集合内选择了 **Lumen L5（NorthShop NS-L5，¥3499.00）**；真实模型每次可能选择不同合规商品，截图/视频只是本次运行样本，不保证固定 SKU；
   - 审批卡收货/发票字段已脱敏；屏幕上的订单号为本地 fixture 合成订单号；画面不包含 key、`.env`、审批 token 原始值或完整合成 PII；
   - 录制脚本在录制前清空 fixture chaos，并在 90 秒/完整流程中分别注入 `quote_version_changed_after_approval`；结束清理 chaos；对应本地运行记录保存在开发库（非生产数据）。

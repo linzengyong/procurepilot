@@ -33,7 +33,7 @@ ProcurePilot 把这些问题收窄到企业采购一条有明确成功判据的�
 
 - **90 秒演示**：[`docs/media/procurepilot-demo-90s.webm`](docs/media/procurepilot-demo-90s.webm)（1:31）——正常审批 → 审批后报价版本变化（TOCTOU 拦截）→ 同 run 重新确认并批准 → 评测视图。
 - **3–5 分钟完整流程**：[`docs/media/procurepilot-demo-full.webm`](docs/media/procurepilot-demo-full.webm)（3:23）——工作台、政策引用、只读运行图、政策问答（有依据/无依据拒答）、拒绝 + XSS 字面渲染、stale reconfirm、评测视图。
-- 两段视频均在本地真实配置下录制（DeepSeek `deepseek-flash` + SiliconFlow `BAAI/bge-m3` + 真实 Chromium/MySQL 8.4/Redis 7/fixture），带屏幕字幕与指针标记，无配音；环境来源标注见 [`docs/media/README.md`](docs/media/README.md)。讲稿见 [`docs/demo-90s.md`](docs/demo-90s.md) 与 [`docs/presentation/demo-full-flow.md`](docs/presentation/demo-full-flow.md)。
+- 两段视频均在本地真实配置下录制（DeepSeek `deepseek-flash` + SiliconFlow `BAAI/bge-m3` + 真实 Chromium/MySQL 8.4/Redis 7/fixture），带屏幕字幕与指针标记，无配音；环境来源标注见 [`docs/media/README.md`](docs/media/README.md)。讲稿见 [`docs/demo-90s.md`](docs/demo-90s.md) 与 [`docs/demo-full-flow.md`](docs/demo-full-flow.md)。
 
 ![审批卡与推荐](docs/media/screenshots/02-pending-approval.png)
 
@@ -131,7 +131,7 @@ npm run dev
 ```
 
 - 本地全量栈：Compose 起 `mysql redis` → `uv run alembic upgrade head` → fixture `:8100` → backend `:8000` → 前端 Vite `:5173`（细节见 [`docs/demo-90s.md`](docs/demo-90s.md) §0-B 与 [`AGENTS.md`](AGENTS.md)）。
-- 重新生成演示视频/截图（本地服务已启动时）：`uv run python scripts/record_demo.py --flow both`；说明见 [`docs/presentation/recording-guide.md`](docs/presentation/recording-guide.md)。脚本默认使用本地真实栈并在字幕中披露环境，fixture admin token 仅从环境变量或 Settings 内存读取。
+- 重新生成演示视频/截图（本地服务已启动时）：`uv run python scripts/record_demo.py --flow both`；说明见 [`docs/recording-guide.md`](docs/recording-guide.md)。脚本默认使用本地真实栈并在字幕中披露环境，fixture admin token 仅从环境变量或 Settings 内存读取。
 
 ### 重跑评测
 

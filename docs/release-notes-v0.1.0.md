@@ -52,7 +52,7 @@ This is the first public release (`v0.1.0`, 2026-12-22) of ProcurePilot: a bound
 - [Architecture and design tradeoffs](design/tradeoffs.md)
 - [Evaluation protocol](design/eval-protocol.md) and [eval summaries](eval/m6b-real-summary.md)
 - [AI-Native report](ai-native.md)
-- [Mock interview Q&A](interview/mock-interview-qa.md)
+- [Demo scripts](demo-90s.md) and [recording guide](recording-guide.md)
 - [Changelog](../CHANGELOG.md)
 
 ## License

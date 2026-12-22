@@ -3,7 +3,7 @@
 > 主线：**安全 + 评估**。受控采购 Agent 在确定性政策约束下观察商城 → 规划 → 校验 → 请求审批；员工不能自批，审批前不产生订单；审批后报价变化会被服务端复检拦截并要求同 run 重新确认；订单创建后只交接为待付款，**ProcurePilot 不执行支付**；最后用评测视图收口“安全与评估可量化”。
 >
 > 当前对应成片：[`docs/media/procurepilot-demo-90s.webm`](media/procurepilot-demo-90s.webm)（2026-12-22 本地真实配置录制，1:31.5，屏幕字幕 + 指针标记，无配音）。
-> 3–5 分钟完整流程见 [`docs/presentation/demo-full-flow.md`](presentation/demo-full-flow.md) 与 [`docs/media/procurepilot-demo-full.webm`](media/procurepilot-demo-full.webm)。
+> 3–5 分钟完整流程见 [`docs/demo-full-flow.md`](demo-full-flow.md) 与 [`docs/media/procurepilot-demo-full.webm`](media/procurepilot-demo-full.webm)。
 
 ## 0. 前置与启动（演示前完成，不照读）
 
@@ -42,7 +42,7 @@ cd frontend; npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 uv run python scripts/record_demo.py --flow 90s
 ```
 
-- 输出到 `data/frontend-review/m7/`（gitignored）：`procurepilot-demo-90s.webm`、每场景干净截图与 `meta.json`；完整步骤见 [`docs/presentation/recording-guide.md`](presentation/recording-guide.md)。
+- 输出到 `data/frontend-review/m7/`（gitignored）：`procurepilot-demo-90s.webm`、每场景干净截图与 `meta.json`；完整步骤见 [`docs/recording-guide.md`](recording-guide.md)。
 - 录制脚本使用真实页面与真实后端（当前本地配置）；字幕中的环境标签可配置，默认明示“真实本地配置 · DeepSeek deepseek-flash + SiliconFlow BGE-M3 · 真实 Chromium/MySQL/Redis/fixture”。如用离线/脚本模式录制，请显式改为“离线 Scripted 模式”。
 
 ## 1. 90 秒分段脚本（与成片一致）
@@ -96,7 +96,7 @@ uv run python scripts/record_demo.py --flow 90s
 
 完整流程包含：工作台空状态 → 示例任务与推荐/政策引用 → 只读运行图回放与列表视图 → 政策问答（有依据 `4000.00 CNY + policy-v1-budget-cap#chunk-0` / 无依据严格拒答）→ 显式新建 + 主管拒绝并填写含 HTML/脚本载荷的理由（字面渲染、不执行、不自动重跑）→ TOCTOU 故障注入 → 同 run 重新确认并批准 → 评测视图 30/90/13。
 
-- 讲稿/点击路径/预取画面：[`docs/presentation/demo-full-flow.md`](presentation/demo-full-flow.md)
+- 讲稿/点击路径/预取画面：[`docs/demo-full-flow.md`](demo-full-flow.md)
 - 视频：[`docs/media/procurepilot-demo-full.webm`](media/procurepilot-demo-full.webm)
 
 ## 3. 演示前 60 秒检查清单

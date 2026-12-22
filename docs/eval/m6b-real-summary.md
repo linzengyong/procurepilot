@@ -73,6 +73,6 @@
 
 ## 未完成 / 外部待办
 
-- **人类验收签字**：见 `docs/eval/m6b-mvp-gate-signoff.md`（项目所有者签字栏待签，未代签）。
+- **人类验收签字**：✅ 已完成（2026-12-16，项目所有者确认签字，见 `docs/eval/m6b-mvp-gate-signoff.md`）。
 - **GitHub Actions 远程实跑**：✅ 已完成。公开仓库 <https://github.com/linzengyong/procurepilot> 已创建并推送；`main` CI run `49826396665`（head `9331f80`）**7/7 success**（lint-type-unit / backend / mysql-integration / eval-ci 30/30 + RAG 链接 / frontend / docker-build / secret-scan），PR #1 run `49823505687` 亦全绿。首次 push run `49821678443` 仅 `secret-scan` 失败（Linux 下旧 `.secrets.baseline` 为 Windows 路径且未覆盖历史文档/测试占位符误报），PR #1 `4566b40` 规范化基线后通过；期间一次 runner 依赖下载超时通过重跑解决。
-- M7 呈现（视频/博客/简历 bullet/速览）与 M8 缓冲/Release 尚未开始；W8 后功能冻结（只修 bug/文档/性能）。本摘要未含 key/原始答案/prompt/PII；完整真实报告仅保存在本地 `data/`（gitignored）。
+- M7 呈现（视频/博客/演示脚本等）与 M8 缓冲/Release 已完成（v0.1.0 已发布；个人求职类材料已按要求移出公开 docs）；W8 后功能冻结（只修 bug/文档/性能）。本摘要未含 key/原始答案/prompt/PII；完整真实报告仅保存在本地 `data/`（gitignored）。

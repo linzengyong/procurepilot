@@ -6,7 +6,7 @@
 
 ## 背景
 
-目标岗位是企业级 AI 基础设施 / Agent 平台 / 全栈后端。JD 关键词包括：FastAPI、LangChain/LangGraph、Agent 编排、RAG 知识库、向量库、MySQL/Redis、流式 UI、工作流编排、CI/CD、容器化。项目主叙事是**安全 + 评估**，但必须覆盖这些关键词。
+项目面向企业级 AI 基础设施 / Agent 平台 / 全栈后端方向，技术栈覆盖：FastAPI、LangChain/LangGraph、Agent 编排、RAG 知识库、向量库、MySQL/Redis、流式 UI、工作流编排、CI/CD、容器化。项目主叙事是**安全 + 评估**，技术选型服务于这一主线。
 
 ## 决策
 
@@ -33,7 +33,7 @@ fixture/  eval/  tests/  infra/  frontend/
 - Redis：限流、缓存、快速预检/短锁、SSE 会话；**不是幂等真相源**（真相源是 MySQL 原子幂等表）。
 - Chroma：采购政策（Must）/商品静态知识（Should）/历史轨迹（Post-MVP）向量。
 
-**不选 Postgres + pgvector**：pgvector 技术上可行，但 JD 明确 MySQL/Redis；同时维护 MySQL + Postgres 两套关系库增加部署与解释成本。Postgres + pgvector 作为生产替换点写入 `docs/post-mvp.md`。
+**不选 Postgres + pgvector**：pgvector 技术上可行，但本项目数据层选型为 MySQL/Redis；同时维护 MySQL + Postgres 两套关系库增加部署与解释成本。Postgres + pgvector 作为生产替换点写入 `docs/post-mvp.md`。
 
 ### 3. DeepSeek `deepseek-flash` + 硅基流动 BGE-M3
 
@@ -57,7 +57,7 @@ fixture/  eval/  tests/  infra/  frontend/
 - 保留 `ToolExecutor`；新增 `ToolSource` / `ToolRegistry` 抽象（ADR 0004）。
 - MVP 只实现 `LocalToolSource`（浏览器 + fixture 工具）+ `FakeRemoteToolSource` 契约测试。
 - Post-MVP 实现 `MCPToolSource`，不改 Agent/Policy/审批。
-- 理由：v2 已删除双进程 MCP；目标 JD 未把 MCP 列为硬要求；避免重蹈 v1 复杂度。
+- 理由：v2 已删除双进程 MCP；MCP 也不是本项目 MVP 的硬性需求；避免重蹈 v1 复杂度。
 
 ### 6. n8n：只预留事件/报告接口，MVP 不交付
 
@@ -75,7 +75,7 @@ fixture/  eval/  tests/  infra/  frontend/
 
 ### 正面
 
-- 覆盖 JD 关键词，同时保留安全/评估差异化。
+- 覆盖目标技术栈，同时保留安全/评估差异化。
 - 复用 v2 的浏览器/评测资产，降低从零成本。
 - 数据层/部署形态更像企业项目。
 - 评测可复现、可注入故障、可量化。

@@ -122,7 +122,7 @@ Spec（合同/任务卡/设计说明）
 - 后端 FastAPI 组合根、状态机、LangGraph runtime、审批 gate/Tool Gateway、PolicyEngine、模型调用层/ledger、政策 RAG、SSE/评测摘要接口；
 - 前端 React 单页工作台、审批卡、只读运行图、政策问答、评测只读表、SSE 客户端与测试；
 - 30 条评测场景、CI/Real runner、冻结 gate、JSON/Markdown 报告、脱敏/敏感扫描；
-- 单元/MySQL 集成/浏览器 E2E/布局/并发测试、Docker Compose、GitHub Actions、文档与 handoff、M7 呈现材料（视频/博客/速览/录制脚本）。
+- 单元/MySQL 集成/浏览器 E2E/布局/并发测试、Docker Compose、GitHub Actions、文档与 handoff、M7 呈现材料（视频/博客/演示脚本/录屏指南）。
 
 ### 4.2 人类（及独立复核）做了什么
 
@@ -136,7 +136,7 @@ Spec（合同/任务卡/设计说明）
 2. **评测工具本身会错**：#7 首轮 Real 90/90 断言全过却被 gate 拦下，根因是指标把累计 `usage` 对比窗口限额；修复口径而非放宽阈值，并补回归测试——这比一个“全绿数字”更有价值。
 3. **Mock/快路径会掩盖状态映射问题**：#8 在脚本化 E2E 中几乎观察不到（创建瞬间完成），只在真实模型/真实 fixture 延迟下把 5 秒窗口暴露出来；真实运行与录屏也是测试。
 4. **Secret scan 的平台差异是真实风险**：Windows Python 3.14 的 detector 静默漏报，Linux/Python 3.12 CI 才暴露历史占位符误报；最终以 Linux CI 与容器为准，基线需按 tracked files 生成并审阅。
-5. **文档与口径也要代码化校验**：README/摘要/简历/博客中的数字必须能追溯到报告与 commit；不能把 90/90 写成 90 次真实 LLM 调用，不能把 null 写成 0。
+5. **文档与口径也要代码化校验**：README/摘要/博客/发布说明中的数字必须能追溯到报告与 commit；不能把 90/90 写成 90 次真实 LLM 调用，不能把 null 写成 0。
 
 ## 6. 什么任务适合 AI、什么不适合
 

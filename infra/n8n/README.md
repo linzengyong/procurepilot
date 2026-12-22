@@ -23,14 +23,14 @@ GitHub PR event / 定时轮询
 - 默认本地**定时轮询**；公网 webhook 为可选升级（需反代 + secret + HMAC）。
 - MVP 只在 backend 预留 `AutomationEventSink`（Null/JSONL）与 `eval/report.json` 契约；**不安装 n8n、不提交 workflow**。
 
-## 已有工作流审计（2026-08-17，`D:\deepseek-harness-workspace`）
+## 已有工作流审计（2026-08-17，前期原型）
 
-已有资产：
+前期原型资产（不在本仓库）：
 
-- `n8n-pr-gate-workflow.json`：15 节点，定时轮询版
-- `n8n-PR门禁-经验总结.md`：踩坑与部署记录
-- `PR门禁操作清单.txt`：操作步骤（**含明文凭据，禁止入库/复制**）
-- `n8n-python/`：自定义 n8n Python 镜像（官方镜像无 Python runner）
+- n8n PR 门禁工作流：15 节点，定时轮询版
+- 踩坑与部署记录
+- 操作清单（**含明文凭据，禁止入库/复制**）
+- 自定义 n8n Python 镜像（官方镜像无 Python runner）
 
 现有链路（已跑通，Post-MVP 可复用）：
 

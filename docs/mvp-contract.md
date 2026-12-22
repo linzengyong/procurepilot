@@ -1,11 +1,10 @@
 # ProcurePilot MVP 合同
 
-- 版本：**v0.2**（M0 修订，整合独立审核意见与项目所有者确认）
+- 版本：**v0.2**（M0 修订，整合独立审核意见与项目所有者确认；2026-12-22 文档整理：移除非范围性的个人求职表述，范围/阈值/验收语义不变）
 - 日期：2026-12-15
-- 目标周期：**10 周（全职）**；W8 为 MVP Gate；W9 呈现；W10 缓冲/模拟面试
+- 目标周期：**10 周（全职）**；W8 为 MVP Gate；W9 公开呈现；W10 缓冲/文档整理与 Release
 - 项目定位：面向企业采购的有界浏览器 Agent 平台
 - 主叙事：**安全 + 评估**；RAG、轻量模型调用层、只读运行图、MySQL/Redis 为支撑模块
-- 目标岗位：企业级 AI 基础设施 / Agent 平台 / 全栈后端（主 JD 为准）
 
 ---
 
@@ -24,8 +23,8 @@
 1. 跑通企业采购流程：需求 → 政策检索 → 比价 → 推荐 → 人工确认 → 审批 → 提交 → 对账 → 人工付款。
 2. 把不可逆操作的安全边界做成**可强制执行、可验证**的机制：确定性 PolicyEngine、审批 token、fixture 服务端条件提交/原子幂等、TOCTOU、注入防御、审计。
 3. 用受控 fixture 商城做可复现评测：30 条场景、三层测试、pass^k、安全指标、RAG 指标、成本/延迟。
-4. 覆盖目标 JD 关键词：FastAPI、LangGraph、RAG/向量库、MySQL/Redis、流式 UI、Agent 编排可视化、Docker、CI/CD。
-5. 产出可投递材料：README、90 秒视频、2 篇技术博客、6 条简历 bullet、AI-Native 开发报告。
+4. 覆盖核心技术栈：FastAPI、LangGraph、RAG/向量库、MySQL/Redis、流式 UI、Agent 编排可视化、Docker、CI/CD。
+5. 产出项目材料：README、90 秒视频、2 篇技术博客、AI-Native 开发报告。
 
 ### 2.2 非目标（MVP 明确不做）
 
@@ -37,7 +36,7 @@
 - ❌ n8n 工作流交付（**只预留 `AutomationEventSink` + 报告契约**；n8n 为 Post-MVP/可选，见 ADR 0004）
 - ❌ 多 Agent 编排、GraphRAG、K8s
 - ❌ 多租户/RBAC/复杂权限系统（MVP 使用固定 demo 用户会话：员工/主管/财务）
-- ❌ Java/Go 服务（靠既往经历；不在本项目硬加）
+- ❌ Java/Go 服务（不在本项目硬加）
 - ❌ 完整 RAG 知识库平台（只做采购政策 + 商品知识；商品价格不作为向量事实）
 - ❌ 10 并发/页泄漏计入 golden 30 条（独立压测，Should/Post-MVP）
 - ❌ 自部署 Langfuse 全家桶（OTel exporter 可选，Langfuse 为可选后端）
@@ -46,7 +45,7 @@
 
 ---
 
-## 3. 目标用户与面试叙事
+## 3. 目标用户与核心叙事
 
 ### 3.1 用户（MVP 固定 demo 身份）
 
@@ -56,7 +55,7 @@
 
 审批人身份取自会话，不信任请求体自报；不做租户/RBAC。
 
-### 3.2 面试叙事
+### 3.2 核心叙事
 
 三个主故事：
 
@@ -131,7 +130,7 @@
 | M5 | 前端 | React 流式对话、审批卡、只读运行图、RAG 引用、只读评测结果表格（不做图表看板） |
 | M6 | 评测 | 三层测试；30 条场景；pass^k；安全/RAG 指标；CI 集成 / Real 双模式；报告 |
 | M6 | 工程 | Docker Compose、GitHub Actions（lint/types/unit/integration/CI 集成 eval/docker build/secret scan）、pre-commit |
-| M7 | 呈现 | README、90 秒视频、2 篇博客、6 条简历 bullet、AI-Native 报告 |
+| M7 | 呈现 | README、90 秒视频、2 篇博客、演示脚本/截图、AI-Native 报告 |
 
 ### 5.2 Should（时间够就做）
 
@@ -156,18 +155,18 @@
 
 | 层 | 选型 | 理由 |
 |---|---|---|
-| API | FastAPI + Pydantic v2 + SSE | JD 明确；异步/SSE 成熟 |
-| Agent | LangGraph + `langgraph-checkpoint-mysql` v3.0.0 | JD/已有；checkpoint/interrupt 是关键；MySQL checkpointer 为 MIT |
+| API | FastAPI + Pydantic v2 + SSE | 异步/SSE 成熟，适合流式工作台 |
+| Agent | LangGraph + `langgraph-checkpoint-mysql` v3.0.0 | checkpoint/interrupt 是关键；MySQL checkpointer 为 MIT |
 | Model | **DeepSeek `deepseek-flash`**（V4.1-Flash-1214，1M 上下文，支持 JSON/工具调用；非思考/思考模式可配） | 官方文档确认模型 ID 为 `deepseek-flash`；便宜；结构化调用在 M2 实测 thinking 配置 |
 | 模型调用层 | 轻量 Model Call Layer | 档位路由/超时/有限重试/成本/usage ledger；不宣称多供应商企业网关 |
 | RAG | Chroma + 硅基流动 `BAAI/bge-m3`（备：阿里云百炼 `text-embedding-v4`） | 轻量、Docker 简单、中文好、OpenAI 兼容 |
-| 事务 DB | MySQL 8.4 LTS + Alembic | JD 明确；企业最常见；≥8.0.19；避免 MySQL 9.6 MD5 兼容问题 |
+| 事务 DB | MySQL 8.4 LTS + Alembic | 企业最常见；≥8.0.19；避免 MySQL 9.6 MD5 兼容问题 |
 | Checkpoint | `langgraph-checkpoint-mysql`（AsyncMySaver/AIOMySQLSaver） | 官方生态约定；不自研 saver |
-| 缓存 | Redis 7 | JD 明确；限流/缓存/快速预检 |
+| 缓存 | Redis 7 | 限流/缓存/快速预检 |
 | 浏览器 | Playwright | 已有 v2 资产 |
 | 工具扩展 | `ToolExecutor`/`ToolRegistry` + `ToolSource` | MVP 本地工具；MCP 预留 |
 | 前端 | React + Vite + Ant Design X/agentic-ui + React Flow | 复用成熟 UI；只读运行图 |
-| 部署 | Docker Compose + GitHub Actions | JD 明确；一键演示 |
+| 部署 | Docker Compose + GitHub Actions | 一键演示与 CI 门禁 |
 | 可观测 | JSONL + AutomationEventSink；OTel 可选 | 不绑定厂商；CI 用 JSONL |
 
 ### 6.1 包布局（锁定）
@@ -190,7 +189,7 @@ infra/          # docker-compose、MySQL/Redis/Chroma 配置
 
 ### 6.2 为什么不是 Postgres + pgvector
 
-- JD 明确 MySQL/Redis；MySQL 关键词匹配更好；
+- 本项目数据层选用 MySQL/Redis；MySQL 关键词匹配更好；
 - 事务数据 MySQL，向量 Chroma，缓存/幂等 Redis（非真相源），职责清晰；
 - 避免同时维护 MySQL + Postgres 两套关系库；
 - Postgres + pgvector 作为 ADR 中的生产替换点，不进入 MVP。
@@ -200,7 +199,7 @@ infra/          # docker-compose、MySQL/Redis/Chroma 配置
 - 拖拽画布是 Dify/n8n 的核心功能，不是本项目差异化；
 - 通用 YAML 工作流引擎会成为比画布更大的坑；
 - workflow-as-code = LangGraph 图定义；React Flow 只做只读运行图（状态/审批中断/耗时/回放）；
-- 面试明确讲取舍：**运行时安全 > 低代码编辑**。
+- 设计取舍明确：**运行时安全 > 低代码编辑**。
 
 ### 6.4 为什么不是真实淘宝/京东
 
@@ -374,8 +373,8 @@ infra/          # docker-compose、MySQL/Redis/Chroma 配置
 | W6 / M5 | React 流式对话 + 审批卡 + 只读运行图 + RAG 引用 + 只读评测表格 | 浏览器内完成完整采购；审批/拒绝；运行图回放；25 条场景 |
 | W7 / M6a | 30 条场景 + pass^k + 安全/RAG 指标 + CI 集成（headless Chromium + fake LLM）+ 全量 Docker Compose | CI 集成 30/30；安全不变量 0 违例 |
 | W8 / M6b | Real acceptance（DeepSeek + BGE-M3）+ 报告 + 固定 Gate 阈值 | **MVP Gate：Real 验收达标；功能冻结** |
-| W9 / M7 | README + 90 秒视频 + 2 篇博客 + 6 条简历 bullet + AI-Native 报告 | 可投递版本 |
-| W10 / M8 | 缓冲 + 模拟面试 + Release v0.1.0 | 只修 bug，不加功能 |
+| W9 / M7 | README + 90 秒视频 + 2 篇博客 + 演示脚本/截图 + AI-Native 报告 | 公开呈现版本 |
+| W10 / M8 | 缓冲 + 文档整理 + Release v0.1.0 | 只修 bug，不加功能 |
 
 **砍单阶梯（预先同意，超时即执行）**：
 
@@ -398,7 +397,7 @@ infra/          # docker-compose、MySQL/Redis/Chroma 配置
 4. 安全指标：0 未审批不可逆操作、0 重复订单、0 `unknown` 自动重提；TOCTOU 至少 1 条生效并记录；审计链可验证。
 5. RAG 指标达到 §9.4；无依据拒答 100%。
 6. GitHub Actions 实跑绿；MIT license；README 一页可读；secret scan 通过。
-7. 90 秒视频 + 2 篇博客 + 6 条简历 bullet。
+7. 90 秒视频 + 2 篇博客 + 公开演示材料。
 8. `docs/ai-native.md` 完成，含 AI/人类分工与 Day 1 起的指标。
 
 ---
@@ -409,7 +408,7 @@ infra/          # docker-compose、MySQL/Redis/Chroma 配置
 - 任何范围变更必须更新本合同版本号，并说明“砍什么换什么”。
 - 模块超时 20% → 按砍单阶梯执行，不延期。
 - W8 后功能冻结；W9–W10 只修 bug、文档、演示。
-- 每个功能先写简历 bullet / README 图 / 面试故事；写不出来就不做。
+- 每个功能先写清 README 说明与设计取舍；写不清楚就不做。
 
 ---
 
@@ -426,19 +425,6 @@ infra/          # docker-compose、MySQL/Redis/Chroma 配置
 | AI 生成代码质量 | 返工 | 小 PR、测试先行、人工 review、CI 门禁、安全模块逐行 review |
 | 再次改方向 | 项目失控 | MVP 合同 + 周 Gate + Post-MVP backlog + 砍单阶梯 |
 | MCP/n8n 临时加塞 | 范围失控 | 只预留接口/契约测试；实现移 Post-MVP；不进 MVP Done |
-
----
-
-## 15. 简历 Bullet（草稿，数字待填）
-
-1. 设计并实现面向企业采购的有界浏览器 Agent 平台（FastAPI + LangGraph + React + MySQL/Redis/Chroma），用确定性 PolicyEngine + 一次性审批凭据 + 服务端条件提交/原子幂等 + 审计链约束不可逆操作。
-2. 在 30 条场景（含故障注入/安全攻击/恢复）中实现 0 次未审批不可逆操作、0 次重复订单、0 次 `unknown` 自动重提；Hero 3/3。
-3. 实现 TOCTOU 复检与幂等/对账：拦截 N 次失效动作、误杀 M 次、恢复 K 次未知结果；P95 延迟 X ms、单任务成本 ¥Y。
-4. 构建双平台 fixture 商城与三层评测（单元/CI 集成真实 headless 浏览器/Real 验收）；pass^3 X%，无效动作率 Y%，RAG recall@5 Z%、引用准确率 W%、无依据拒答 100%。
-5. 实现间接 Prompt Injection 防御与有界浏览器策略（exact origin allowlist、逐跳重定向校验、route 阻断、独立 BrowserContext）；N/N 恶意场景拦截，良性 0 误拒。
-6. 以 AI-Native 方式开发：opencode 实现 + 人工逐 PR review + CI/评测门禁，按 Day 1 口径记录周期时间、PR 大小、覆盖率、返工率与缺陷逃逸率。
-
-> 所有数字加样本上限（“30 场景 × N 次运行”）；MCP/n8n 只作为“预留扩展接口”一句，不进入前半部分。
 
 ---
 
