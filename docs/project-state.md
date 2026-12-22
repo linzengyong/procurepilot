@@ -2,9 +2,9 @@
 
 - 更新时间：2026-12-22
 - 仓库：`D:\workspace\procurepilot`
-- 当前分支：`main`（已推送至公开 GitHub 仓库 `linzengyong/procurepilot`；M7 已合并，工作树在本 checkpoint 提交后干净；本地演示服务已关闭，仅 n8n 容器运行，命名卷保留）
-- 最新提交：`d786e4f Merge pull request #2 from linzengyong/feat/m7-presentation`（含 `4a51ce7` SSE 瞬态 bug 修复、`073a2ce` M7 呈现包；本 checkpoint 同步随后提交；此前 `f705044` M6b/签字 checkpoint、`054f347` 签字记录、`6867d67`/`49837387634` 等）
-- 当前阶段：**M0–M7 已完成并合并；MVP Gate 已通过（项目所有者 2026-12-16 确认签字，功能冻结，W8 后只修 bug/文档/性能）**。完整 Real Gate 与 RAG Real 人工实测通过、技术验收证据齐全；GitHub Actions 远程实跑 **PR #2 run `50849389786` 与合并后 `main` run `50850367107` 均 7/7 success**；合同 §12 第 1–7 条满足（M7 呈现材料已交付，见 `docs/handoff/M7.md`），第 8 条待 M8。M7 真实录制暴露并修复 1 个 SSE/前端瞬态 `awaiting_user_confirmation` 状态 bug（非新功能，后端/前端各补 1 条回归测试；当前基线 unit 445 / MySQL 30 / frontend 97）。本地前端/后端/fixture/MySQL/Redis 已关闭（端口释放，保留卷 `.env` 未打印/入库）。**下一步：M8 缓冲（模拟面试 Q&A、设计取舍文档、`docs/ai-native.md` 定稿）→ Release v0.1.0 + tag → 合同 §12 1–8 最终核对**。
+- 当前分支：`main`（已推送至公开 GitHub 仓库 `linzengyong/procurepilot`；M0–M8 已完成，v0.1.0 已发布；工作树在本 checkpoint 提交后干净；本地演示服务已关闭，仅 n8n 容器运行，命名卷保留）
+- 最新提交：`a05f6a2 Merge pull request #3 from linzengyong/docs/readme-open-source`（含 `5634e0d` README 开源化重写、`62b2cd6` M7 checkpoint；此前 `d786e4f` M7 合并、`4a51ce7` SSE 瞬态修复、`073a2ce` M7 呈现包、`f705044` M6b/签字 checkpoint 等；M8 提交与 `v0.1.0` tag/Release 见 §1 M8 行与 Release 链接）
+- 当前阶段：**M0–M8 已完成；MVP Gate 已通过（项目所有者 2026-12-16 确认签字）；`v0.1.0` 已发布（2026-12-22，annotated tag + GitHub Release）；合同 §12 第 1–8 条全部满足；功能冻结仍生效（只修 bug/文档/性能，新想法进 `docs/post-mvp.md`）**。完整 Real Gate（90/90）与 RAG Real（13/13）人工实测通过、技术验收证据齐全；GitHub Actions 远程实跑 PR #2 `50849389786`、main `50850367107`、M7 checkpoint `50852297126`、README PR #3 `50854661378`/`50855695653` 均 7/7 success（M8 PR #4/最终 checkpoint 见 §3）。M7 真实录制暴露并修复 1 个 SSE/前端瞬态 `awaiting_user_confirmation` 状态 bug（非新功能，后端/前端各补 1 条回归测试）；M8 仅文档/发布，无数值/功能/依赖/迁移变更。当前基线 unit 445 / MySQL 30 / frontend 97。本地前端/后端/fixture/MySQL/Redis 已关闭（端口释放，保留卷；`.env` 未打印/入库）。**下一步：维护与 Post-MVP（按 `docs/post-mvp.md`，不在 v0.1.x 冻结范围内加功能）**。
 
 ## 1. 已完成的里程碑
 
@@ -26,7 +26,8 @@
 | M5c +5 场景（26）+ 快照同步 + 90 秒 demo + 真实浏览器 E2E | ✅ 已合并 | merge `3fb3a22`；26 场景、`scripts/check_frontend_e2e.py`、`docs/demo-90s.md`、`docs/handoff/M5c.md`、`docs/eval/m5-{ci,real}-summary.md` |
 | M6a 30 场景 + 指标聚合 + 全量 Docker Compose + CI 30/30 | ✅ 已合并（本地验收全通过；Actions 远程待认证） | merge `4d5397f`（分支 `feat/m6a-eval-scale-docker`：`7066461` +4 场景/指标 schema 1.1/`--rag-report`；`b80fbbc` 快照/前端/布局/E2E 同步 30；`58c84da` 文档；`081b3a8` 全量 Compose/Chroma HTTP/backend Chromium/frontend Nginx；`77dcabb` 并发脚本；`8f417b3` CI workflow；`519984b`/`4312f6d`/`a8ceef3` 文档与复核）；`docs/handoff/M6a.md`、`docs/eval/m6-ci-summary.md` |
 | **M6b 完整 Real Gate + MVP 技术验收 + 功能冻结** | ✅ 已合并；**MVP Gate 通过（项目所有者 2026-12-16 签字）**，Actions 7/7 绿；§12.7 已由 M7 完成，§12.8 待 M8 | merge `66b50ca`（分支 `feat/m6b-real-gate`：`fc319bb` schema `real_scripted`/full Real Gate/runner slot/预算 metrics/CLI；`29c9f09` 测试；`85b304b` 文档/handoff；`319880d` 预算指标改 `window_usage` 修复首轮误报；`aa19467` Real 摘要/签字文档/snapshot/前端同步）；merge `da81154` checkpoint；公开仓库创建推送；PR #1 `4566b40` 规范化 `.secrets.baseline` + merge `9331f80`，`main` CI run `49826396665` **7/7 success**。真实 RAG Real exit 0（13/13、四项 1.0、3/3 拒答）；完整 Real Gate 90/90（30 场景 ×3）、gate passed、exit 0；`docs/eval/m6b-{real,rag-real}-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md`、`docs/handoff/M6b.md`、`eval/README.md` |
-| **M7 呈现（可投递版本）+ SSE 瞬态状态 bug 修复** | ✅ 已合并（PR #2 `50849389786` 7/7、main `50850367107` 7/7）；合同 §12 第 7 条满足 | merge `d786e4f`（`4a51ce7` `fix(sse): keep stream open during transient headless confirmation`；`073a2ce` `feat(m7): add presentation package`）；README 第一屏重写；90 秒视频 `docs/media/procurepilot-demo-90s.webm`（1:31.5，2.42 MB）+ 3–5 分钟完整流程 `procurepilot-demo-full.webm`（3:23.4，5.75 MB，2026-12-22 本地真实配置录制，字幕+指针叠加/无配音）；`docs/demo-90s.md`、`docs/presentation/{README,demo-full-flow,recording-guide,resume-bullets,one-pager}.md` + `one-pager.html` + `docs/media/procurepilot-one-pager.pdf`（A4 1 页）；`docs/blog/01-approval-is-not-enough.md`、`02-evaluating-browser-agent.md`；`docs/media/architecture.{svg,png}` + `screenshots/` 11 张 + `docs/media/README.md`；`scripts/record_demo.py`；`docs/handoff/M7.md`；`docs/eval/m6b-mvp-gate-signoff.md` §12.7 ✅ |
+| **M7 呈现（可投递版本）+ SSE 瞬态状态 bug 修复 + README 开源化** | ✅ 已合并（PR #2 `50849389786` 7/7、main `50850367107` 7/7；README PR #3 `50854661378`/`50855695653` 7/7）；合同 §12 第 7 条满足 | merge `d786e4f`（`4a51ce7` `fix(sse): keep stream open during transient headless confirmation`；`073a2ce` `feat(m7): add presentation package`）+ merge `a05f6a2`（`5634e0d` README 开源化重写，移除简历/签字/内部流程首页表述）；90 秒视频 `docs/media/procurepilot-demo-90s.webm`（1:31.5，2.42 MB）+ 3–5 分钟完整流程 `procurepilot-demo-full.webm`（3:23.4，5.75 MB，2026-12-22 本地真实配置录制，字幕+指针叠加/无配音）；`docs/demo-90s.md`、`docs/presentation/*` + `one-pager.{html}` + `docs/media/procurepilot-one-pager.pdf`（A4 1 页）；`docs/blog/01-approval-is-not-enough.md`、`02-evaluating-browser-agent.md`；`docs/media/architecture.{svg,png}` + `screenshots/` 11 张 + `docs/media/README.md`；`scripts/record_demo.py`；`docs/handoff/M7.md` |
+| **M8 缓冲 + 模拟面试 + AI-Native 定稿 + Release v0.1.0** | ✅ 已完成（PR #4 见 §3；`v0.1.0` annotated tag + GitHub Release：<https://github.com/linzengyong/procurepilot/releases/tag/v0.1.0>）；合同 §12 第 8 条满足，§12 1–8 全部满足 | `docs/ai-native.md` 定稿（角色/工作流/指标表：未采集项明确写未采集 + git 代理事实 + 8 项缺陷/review 台账 + AI/人类分工 + 经验建议）；`docs/design/tradeoffs.md`（不做/取舍/限制/演进）；`docs/interview/mock-interview-qa.md`（安全/可靠/评估/平台/RAG/AI-Native 模拟面试 Q&A + 45 分钟路线 + 诚实口径速查）；`CHANGELOG.md`；`docs/release-notes-v0.1.0.md`；`docs/handoff/M8.md`；`docs/eval/m6b-mvp-gate-signoff.md` §12.8 ✅；`README.md` 增加 Release badge/Changelog/Release Notes/Design tradeoffs 链接；`AGENTS.md` 阶段更新；无数值/功能/依赖/迁移/阈值变更 |
 
 ## 2. 关键决策（已锁定）
 
@@ -61,6 +62,12 @@
 
 ## 3. 验证基线（主 Agent 独立实测）
 
+- **M8**（仅文档/发布；2026-12-22）：
+  - 内容：`docs/ai-native.md` 定稿、`docs/design/tradeoffs.md`、`docs/interview/mock-interview-qa.md`、`CHANGELOG.md`、`docs/release-notes-v0.1.0.md`、`docs/handoff/M8.md`、`docs/eval/m6b-mvp-gate-signoff.md` §12.8 ✅、`docs/project-state.md`、`AGENTS.md` 阶段、`README.md` Release/Changelog/Design tradeoffs 链接；无代码/测试/依赖/迁移/阈值变更（unit 445 / MySQL 30 / frontend 97 基线不变，由 CI 复验）。
+  - 静态：README/Release Notes/docs 相对链接检查无缺失；`git diff --check` 通过；Linux Python 3.12 `detect-secrets-hook --baseline .secrets.baseline $(git ls-files)` exit 0（`.secrets.baseline` 未变；Windows 工作区容器需 `GIT_CONFIG core.autocrlf=true`）。
+  - GitHub Actions：PR #4 run 与合并后 main run 见下方/Release 记录；预期 7/7 success（前序 PR #1–#3 及 M7/M8 文档提交均 7/7）。
+  - Release：annotated tag `v0.1.0` 推送到公开仓库；GitHub Release `v0.1.0`（Release Notes `docs/release-notes-v0.1.0.md`；标题 ProcurePilot v0.1.0）；无 tag/Release 之前记录为空，本次为首个 Release。
+  - 本地清理：无本地服务启动（仅 n8n 运行，命名卷保留）；工作树 checkpoint 后干净。
 - **M7**（merge `d786e4f`；PR #2 `4a51ce7` + `073a2ce`；2026-12-22）：
   - 后端静态：`uv run ruff check backend/ fixture/ eval/ tests/ scripts/` 通过；`uv run mypy backend/ fixture/ eval/ tests/` 144 files 通过。
   - 测试：`uv run pytest -m "not mysql" -q` **445 passed, 30 deselected**（M6b 444 + 新 SSE 回归 1）；真实 MySQL/Redis/fixture/Chromium `uv run pytest -m mysql -q` **30 passed, 445 deselected**（结束后 compose down 保留卷、仅 n8n）。
@@ -84,9 +91,10 @@
 ## 4. 已知未完成 / 风险
 
 - **MVP Gate 状态**：
-  - 项目所有者（人类）签字：✅ **已完成（2026-12-16）**。项目所有者在对话中明确回复“我确认签字”，已记录到 `docs/eval/m6b-mvp-gate-signoff.md`（☑ 通过 MVP Gate；签字人 linzengyong；日期 2026-12-16；未代签）；**MVP Gate 正式通过、功能冻结生效**；合同 §12 第 1–7 条满足（第 7 条 M7 呈现材料已完成，2026-12-22）；第 8 条待 M8 `docs/ai-native.md` 定稿/Release。
+  - 项目所有者（人类）签字：✅ **已完成（2026-12-16）**。项目所有者在对话中明确回复“我确认签字”，已记录到 `docs/eval/m6b-mvp-gate-signoff.md`（☑ 通过 MVP Gate；签字人 linzengyong；日期 2026-12-16；未代签）；**MVP Gate 正式通过、功能冻结生效**；合同 §12 第 1–8 条全部满足（第 7 条 M7 呈现材料 2026-12-22；第 8 条 M8 `docs/ai-native.md` 定稿 + v0.1.0 发布 2026-12-22）。
   - GitHub Actions 远程实跑（合同 §12.6）：✅ **已完成**。公开仓库 `https://github.com/linzengyong/procurepilot` 已创建并推送（用户重新认证 `gh` 后）；首次 push run `49821678443` 6/7 绿、仅 `secret-scan` 因 Linux/Python 3.12 检出历史文档/测试/示例中占位符误报（旧 `.secrets.baseline` 为 Windows 反斜杠路径、未含这些条目；本机 Windows Python 3.14 的 detector 静默漏报）失败；PR #1 `4566b40` 在 Linux Python 3.12 容器按 tracked files 重新生成 forward-slash 规范基线（52 条均为合成/占位误报，加入 `is_secret: false`）后 PR run `49823505687` 7/7 绿（期间一次 `uv sync` 从镜像下载 `distlib` 超时，`gh run rerun --failed` 重跑通过）；合并 `9331f80` 后 `main` CI run `49826396665`（head `9331f80`）**7/7 success**：lint-type-unit、backend、mysql-integration、eval-ci（30/30 + RAG 链接）、frontend、docker-build（fixture/backend/frontend + compose config）、secret-scan。证据链接已写入签字文档/handoff。后续本地 secret scan 建议在 Linux/Python 3.12 环境或容器执行（Windows Python 3.14 结果不可信）。
-  - **M7 呈现：✅ 已完成并合并（PR #2 `d786e4f`，2026-12-22）**：README 第一屏、90 秒视频（1:31.5）+ 3–5 分钟完整流程（3:23.4）、`docs/demo-90s.md`（30/90/90）、录屏指南、2 篇博客、6 条简历 bullet、1 页速览 md/html/A4 PDF、架构图 + 11 张截图、`scripts/record_demo.py`、`docs/handoff/M7.md`；合同 §12 第 7 条满足；签字文档已更新。M8（模拟面试/取舍文档/AI-Native 报告定稿/Release v0.1.0+tag）仍待完成（§12 第 8 条）。
+  - **M7 呈现：✅ 已完成并合并（PR #2 `d786e4f`，2026-12-22）**：90 秒视频（1:31.5）+ 3–5 分钟完整流程（3:23.4）、`docs/demo-90s.md`（30/90/90）、录屏指南、2 篇博客、6 条简历 bullet、1 页速览 md/html/A4 PDF、架构图 + 11 张截图、`scripts/record_demo.py`、`docs/handoff/M7.md`；合同 §12 第 7 条满足；README 后续通过 PR #3（`a05f6a2`）改为开源项目视角（不再在首页展示简历/签字/内部流程材料，但 `docs/presentation/`、签字/checkpoint 等历史文档仍在仓库中）。
+  - **M8 缓冲/Release：✅ 已完成（2026-12-22）**：`docs/ai-native.md` 定稿（未采集指标诚实标注 + 缺陷台账）、`docs/design/tradeoffs.md`、`docs/interview/mock-interview-qa.md`、`CHANGELOG.md`、`docs/release-notes-v0.1.0.md`、`docs/handoff/M8.md`；`v0.1.0` annotated tag + GitHub Release 已发布；合同 §12 第 8 条满足；`docs/eval/m6b-mvp-gate-signoff.md` 已更新为 §12 1–8 全部满足。无功能/代码/依赖/迁移/阈值变更。
 - **模型来源诚实边界**：完整 Real 90 runs 中 13 条场景×3（9 runtime + 4 RAG probe-only）为真实 DeepSeek+BGE-M3；7 条 `real_scripted`×3 为确定性故障/攻击注入（不调用真实 LLM，证据 `scripted_injection`）；10 条×3 不调用 LLM（create_run/browser boundary）。Real 报告 `environment.real_scripted_injection_scenarios` 7 条；安全 6 条均为确定性/对抗注入 + 真实浏览器/服务端强制。不要把 90/90 解读为“90 次真实 LLM 调用”。
 - **真实运行限制**：`cost_cny=null`（DeepSeek 定价未配置，`pricing_configured=false`，不伪造 0）；`toctou_false_rejections=null`（无可靠 oracle）；Real 模型输出/耗时/token 会自然波动，M6b 记录的是本次实测运行（`generated_at=2026-12-16T14:12:55Z`）；RAG probe-only 的 QA usage 不进入 runtime `tokens`（运行时 tokens 133747 仅 runtime 场景 usage；RAG Real standalone tokens 12384 另计）；`--rag-report` 必须 real 来源才通过 full gate，CI 报告仅可链接用于 CI/分析；Real 环境为本地 Compose MySQL/Redis + fixture 线程 + 宿主 Chromium（非容器内执行 Real runner）。
 - **E2E 偶发时序**：`scripts/check_frontend_e2e.py` 在 M6b 曾在 stale→员工 reconfirm 步骤偶发一次 `approval-card` 仍停留 `stale`，立即复跑 PASS；M7 独立修复的是另一条真实 bug（异步创建瞬态 `awaiting_user_confirmation` 被 SSE 当稳定态/前端当 stale 导致卡死，见 §2 M7；后端/前端回归各 1 条），M7 的 E2E 本次一次 PASS；以后若再出现 E2E 时序问题可加最小稳定等待（功能冻结下仅允许 bug/性能修复）。
@@ -97,36 +105,32 @@
   - 异步执行器单进程 `ThreadPoolExecutor(2)`（无分布式队列，崩溃可能留 planning/executing 行）；SSE 只读、pending 过期由前端到期 GET 懒落定重连；`GET /api/runs/{id}` 旧响应形状未改；`reconfirm` 不重跑 PolicyEngine；`product_catalog` 静态知识未接 runtime/QA/前端；Chroma↔MySQL 非跨存储事务；`CallBudget` 仅显式传入生效；前端构建 chunk ~1.14MB 未拆包；布局/运行图由真实浏览器脚本覆盖。
   - Compose 默认 dev 占位仅本地 loopback；无 `.env` 时 `DEEPSEEK_API_KEY` 为空可起服/健康/静态页/审计/评测快照，但真实 Agent run 需 key；默认 embedding=fake；`--env-file .env` 沿用 `.env.example` 的 `siliconflow` 需提供 key 或改 fake；fresh Chroma 卷首次检索 lazy ingest；fresh MySQL 卷 init SQL 仅授权默认用户且已有卷/自定义用户需手动建库/授权；backend 镜像 ~3.68GB（Chromium）；本地缓存构建需同一 `PLAYWRIGHT_DOWNLOAD_HOST` 参数值；Compose 容器内 Chromium 已冒烟。
 - 真实 key 卫生：`.env` 不入库/不打印/不写报告/摘要/提交；Real 命令仅主 Agent 人工经 Settings/.env 执行；清理 compose 后 `docker ps` 仅 n8n；公开仓库已推送并通过 Actions。
+- **公开仓库历史/材料边界**：README 已从开源用户视角重写（PR #3 `a05f6a2`），不再出现简历/签字/MVP Gate/功能冻结/内部 checkpoint 等首页表述；但 Git 历史中的旧 README 与仓库内的 `docs/presentation/`（简历 bullet、one-pager）、`docs/eval/m6b-mvp-gate-signoff.md`、`docs/project-state.md` 等文件仍可被浏览/追溯；如未来决定将内部材料移出 `main` 或重写历史，需要单独决策（重写历史会影响 PR/Actions/commit 引用）。
 
 ## 5. 下一步
 
-### 立即：进入 M8 缓冲 + 模拟面试 + Release（M7 已完成并合并；功能冻结）
+### 已完成：M8 缓冲 + 模拟面试 + Release（v0.1.0 已发布；合同 §12 1–8 全部满足）
 
-- M7（PR #2 `d786e4f`）已完成：README 第一屏、视频/成片、2 篇博客、6 条简历 bullet、1 页速览、架构/截图、录屏指南与 handoff 均已入库；合同 §12 第 7 条满足；Actions PR #2 `50849389786` 与 main `50850367107` 均 7/7 绿。
-- 无待用户处理的外部阻塞；本地演示服务已关闭，重新启动用 `scripts/check_frontend_e2e.py` 离线或按 `docs/demo-90s.md` §0-B 本地真实配置启动；要录配音版见 `docs/presentation/recording-guide.md`。
-- M8 提交触发 CI 保持 7/7 绿；secret-scan 注意 `.secrets.baseline` 行号（改带基线条目文件避免行号漂移或 Linux Python 3.12 容器重建）。
+- M8 交付物：`docs/ai-native.md` 定稿（含 Day 1 未采集项、git 代理事实、8 项缺陷台账、AI/人类分工、经验教训）、`docs/design/tradeoffs.md`、`docs/interview/mock-interview-qa.md`、`CHANGELOG.md`、`docs/release-notes-v0.1.0.md`、`docs/handoff/M8.md`；`v0.1.0` annotated tag + GitHub Release：<https://github.com/linzengyong/procurepilot/releases/tag/v0.1.0>。
+- README 已按开源视角重写（PR #3 `a05f6a2`）；内部材料仍留仓库供追溯，不在首页展示。
+- PR #4 / 合并后 main CI 与最终 checkpoint 记录见本节下方或 `docs/handoff/M8.md` / GitHub Actions；无待用户处理的外部阻塞。
+- 本地服务保持关闭（仅 n8n 运行，命名卷保留）；重新启动用 `scripts/check_frontend_e2e.py` 离线或按 `docs/demo-90s.md` §0-B；要录配音版见 `docs/presentation/recording-guide.md`。
+- 后续维护规则：功能冻结仍生效；只修 bug/文档/性能；新想法写入 `docs/post-mvp.md`；修改阈值需 ADR；新增依赖需人类批准；`.env` 绝不读取/打印/写入输出/提交；Real 验收仅人工执行，不进 CI；secret-scan 注意 `.secrets.baseline` 行号（改带基线条目文件避免行号漂移或在 Linux Python 3.12 容器重建）。
 
-### M8：缓冲 + 模拟面试 + Release
+### M7 / M6b 等（已完成，保留备查）
 
-1. 只修 bug/文档/性能（E2E 偶发时序若复现加最小稳定等待、README/demo 一致性），不加功能；
-2. 模拟面试 Q&A（安全/可靠/评估/平台/AI-Native，45 分钟深挖能讲清三个故事：不可逆边界/评测体系/RAG+AI-Native）；
-3. 设计取舍文档（为什么不做拖拽画布/真实站点/支付/多 Agent/GraphRAG/K8s/RBAC/MCP 实现/n8n 实现等）；
-4. `docs/ai-native.md` 定稿：补 AI/人类分工、Day 1 起指标（未采集写“未采集”，不估算）、review 发现的真实缺陷（预算指标口径 bug、SSE 瞬态 bug、secret-scan 基线等）、经验教训；
-5. Release `v0.1.0` + tag，主分支绿，README 最新；最终核对合同 §12 1–8 与签字/Actions 记录（签字文档 row 8 更新为 ✅）。
-
-### M7（已完成，保留备查）
-
-- 交付清单见 `docs/handoff/M7.md`、`docs/presentation/README.md`、`docs/media/README.md`；`docs/demo-90s.md` 与完整流程脚本见 `docs/presentation/demo-full-flow.md`。
+- M7 交付清单见 `docs/handoff/M7.md`、`docs/presentation/README.md`、`docs/media/README.md`；`docs/demo-90s.md` 与完整流程脚本见 `docs/presentation/demo-full-flow.md`。
+- M6b 及更早证据见 `docs/handoff/M6b.md`、`docs/eval/m6b-*.md`、`docs/eval/m6b-mvp-gate-signoff.md`、`docs/handoff/M6a.md` 等。
 
 > 新想法先写 `docs/post-mvp.md`；MVP Gate/功能冻结后不改合同范围；`eval/gate.yaml` 阈值修改需 ADR；新增依赖需人类批准；`.env` 绝不读取/打印/写入输出/提交；Real 验收仅人工执行，不进 CI。
 
 ## 6. 压缩后恢复阅读清单
 
 1. 本文件 `docs/project-state.md`
-2. `docs/handoff/M7.md`（M7 呈现交付 + SSE 瞬态 bug 修复/验证/CI）、`docs/media/README.md`、`docs/presentation/README.md`、`docs/handoff/M6b.md`
-3. `docs/eval/m6b-real-summary.md`、`docs/eval/m6b-rag-real-summary.md`、`docs/eval/m6-ci-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md`（§12 第 1–7 条满足，第 8 条待 M8）
-4. `docs/tasks/M0-M8.md` M8 段、`docs/mvp-contract.md` v0.2（§9.4/§12 验收对照）、`docs/demo-90s.md`、`docs/presentation/*`、`docs/blog/*`
-5. `eval/README.md`、`backend/README.md`、`frontend/README.md`、`infra/README.md`、`AGENTS.md`、`README.md`、`docs/ai-native.md`（M8 定稿对象）
+2. `docs/handoff/M8.md`（M8 交付/验证/Release/合同 §12.8 核对）、`docs/ai-native.md`、`docs/design/tradeoffs.md`、`docs/interview/mock-interview-qa.md`、`CHANGELOG.md`、`docs/release-notes-v0.1.0.md`
+3. `docs/handoff/M7.md`（M7 呈现交付 + SSE 瞬态 bug 修复/验证/CI）、`docs/media/README.md`、`docs/presentation/README.md`、`docs/handoff/M6b.md`
+4. `docs/eval/m6b-real-summary.md`、`docs/eval/m6b-rag-real-summary.md`、`docs/eval/m6-ci-summary.md`、`docs/eval/m6b-mvp-gate-signoff.md`（§12 第 1–8 条全部满足）
+5. `docs/tasks/M0-M8.md`、`docs/mvp-contract.md` v0.2（§9.4/§12 验收对照）、`docs/demo-90s.md`、`docs/presentation/*`、`docs/blog/*`、`eval/README.md`、`backend/README.md`、`frontend/README.md`、`infra/README.md`、`AGENTS.md`、`README.md`
 6. 代码/证据入口：`eval/{schema,loader,checks,runner,report,run_eval,run_rag_eval}.py`、`eval/scenarios/*.yaml`（30 条；7 条 real_scripted）、`eval/gate.yaml`（real.implemented=true、阈值冻结）、`backend/app/{sse,eval_summary}.py`、`backend/app/eval_summary_snapshot.json`、`scripts/record_demo.py`、`scripts/check_frontend_{layout,e2e}.py`、`scripts/check_browser_concurrency.py`、`tests/backend/test_m5b_async_sse.py`、`frontend/src/domain/{runState,runView}.ts`、`frontend/src/__tests__/logic.test.ts`、`docs/media/*`（成片/截图/PDF）、本地报告 `data/eval-reports/m6b-real/`、`m6b-rag-real/`、`m6a-main-ci/`、原始录屏 `data/frontend-review/m7/`（gitignored）。
 
 > 协作模式：主 Agent 编排/review/合并；每个里程碑派发 subagent 实现并写 `docs/handoff/<M>.md`；主 Agent 独立跑测试后合并并更新本 checkpoint；subagent 继承主会话模型与 variant。`.env` 绝不读取/打印/写入输出/提交；Real 验收由主 Agent 人工执行，不进 CI；不伪造签字/Actions/真实结果。功能冻结后（M6b 之后）只修 bug/文档/性能与呈现。

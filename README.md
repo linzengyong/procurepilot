@@ -3,6 +3,7 @@
 **A governed browser agent for enterprise procurement.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-0f766e.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.1.0-0f766e.svg)](https://github.com/linzengyong/procurepilot/releases/tag/v0.1.0)
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20workflow-0f766e.svg)](https://github.com/linzengyong/procurepilot/actions)
 
 ProcurePilot 是一个开源的**企业采购有界浏览器 Agent**示例：Agent 在受控商城之间比价、按采购政策推荐商品、填写草稿，并在人工审批后提交订单；同时用**确定性策略、一次性审批凭据、服务端条件提交/幂等/只读对账、双审计哈希链**约束不可逆操作。
@@ -180,7 +181,7 @@ docs/          ADR、安全契约、评测协议、评测摘要、设计文档
 - **评测与结果**：[Eval 使用说明](eval/README.md) · [CI 30/30 摘要](docs/eval/m6-ci-summary.md) · [完整 Real Gate 摘要](docs/eval/m6b-real-summary.md) · [RAG Real 摘要](docs/eval/m6b-rag-real-summary.md)
 - **技术文章**：[审批不够：不可逆操作的未知结果、服务端条件提交与对账](docs/blog/01-approval-is-not-enough.md) · [用 30 条 fixture 评测浏览器 Agent：三层测试、pass^k、TOCTOU、注入](docs/blog/02-evaluating-browser-agent.md)
 - **运行与实现**：[后端说明](backend/README.md) · [前端说明](frontend/README.md) · [基础设施说明](infra/README.md) · [Fixture 说明](fixture/README.md) · [开发命令与约定](AGENTS.md) · [演示脚本](docs/demo-90s.md) · [媒体资产说明](docs/media/README.md)
-- **后续方向**：[Post-MVP Backlog](docs/post-mvp.md)
+- **版本与演进**：[Changelog](CHANGELOG.md) · [v0.1.0 Release Notes](docs/release-notes-v0.1.0.md) · [设计取舍](docs/design/tradeoffs.md) · [Post-MVP Backlog](docs/post-mvp.md)
 
 ## 贡献
 
