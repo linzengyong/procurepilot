@@ -1,6 +1,6 @@
 # ProcurePilot 3–5 分钟完整流程脚本
 
-> 对应成片：[`docs/media/procurepilot-demo-full.webm`](../media/procurepilot-demo-full.webm)（2026-12-22 本地真实配置录制，3:23.4，屏幕字幕 + 指针标记，无配音）。
+> 对应成片：[`docs/media/procurepilot-demo-full.webm`](media/procurepilot-demo-full.webm)（2026-12-22 本地真实配置录制，3:23.4，屏幕字幕 + 指针标记，无配音）。
 >
 > 与 90 秒速览版互补：90 秒版聚焦“正常审批 + TOCTOU 拦截 + 同 run reconfirm + 评测收口”；完整版补充**政策引用、只读运行图回放/列表、政策问答（有依据/拒答）、拒绝 + XSS 字面渲染、不自动重跑**。
 >
@@ -97,5 +97,5 @@
 
 ## 录制提示
 
-- 使用 [`docs/presentation/recording-guide.md`](recording-guide.md) 的“人工录屏 + 配音”流程；自动录制版可用 `uv run python scripts/record_demo.py --flow full` 重现。
+- 使用 [`docs/recording-guide.md`](recording-guide.md) 的“人工录屏 + 配音”流程；自动录制版可用 `uv run python scripts/record_demo.py --flow full` 重现。
 - 录前清空 fixture chaos、确认评测页来源标签、关闭无关窗口；若使用 Scripted/Mock 模式，**开场明确说明**。

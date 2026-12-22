@@ -5,7 +5,7 @@
 - 负责人：opencode subagent（实现完整 Real Gate/测试/文档草案）/ 主 Agent（review、真实 RAG Real 与完整 Real 人工验收、失败诊断、快照/摘要/签字文档、独立验证、合并、checkpoint）/ 项目所有者（人类验收签字；GitHub 仓库/远程后续处理）
 - 状态：In Progress
 - 前置（`main` `d87c6c3` 已包含）：M0–M6a 完成；30 条场景（happy 5 / rag 5 / transient 5 / toctou 4 / safety 6 / recovery 5）；CI 30/30；metrics schema 1.1；全量 Compose 6 服务；独立并发脚本；`eval/gate.yaml` 冻结（`real.implemented: false`，阈值未改）；`run_eval --mode real` 当前仍是 acceptance subset gate（`filter_scenarios(mode=real)==7`，M5c acceptance 2 条 2/2）。GitHub Actions 远程实跑仍待用户配置 remote/重新认证（不阻塞本卡实现与本地 Real 验收，但属于 MVP Done §12 外部项）。
-- 后续：M7 呈现（README/视频/2 篇博客/6 条简历 bullet/速览/截图）；M8 缓冲/模拟面试/Release v0.1.0。
+- 后续：M7 呈现（README/视频/2 篇博客/截图）；M8 缓冲/文档整理/Release v0.1.0。
 
 ## 1. 目标
 

@@ -6,7 +6,7 @@
 
 ## 背景
 
-目标 JD 提到 n8n/Dify/Coze 类低代码工作流平台。项目所有者本机已有 Docker 版 n8n，并有一个已跑通的 GitHub PR 管控工作流（`D:\deepseek-harness-workspace\n8n-pr-gate-workflow.json`）。
+n8n/Dify/Coze 类低代码工作流平台可作为外部 DevOps 辅助。项目前期已验证过 Docker 版 n8n 与 GitHub PR 管控工作流原型（脱敏说明见 `infra/n8n/README.md`）。
 
 关键问题：n8n 放在哪里？MVP 是否交付？
 
@@ -25,7 +25,7 @@
 
 ## 已有工作流（2026-08-17）
 
-`D:\deepseek-harness-workspace\n8n-pr-gate-workflow.json` 已跑通：
+前期已验证的原型工作流已跑通：
 
 - 定时轮询 open PR → 过滤 base=master → 按 head_sha 去重；
 - 拉 diff → DeepSeek JSON 审核 → PR 评论；

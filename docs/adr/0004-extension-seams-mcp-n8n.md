@@ -8,7 +8,7 @@
 
 MCP 与 n8n 都是后续可接入能力，但 MVP 范围已明确：
 
-- MCP 不在 MVP 实现（v2 已删除双进程 MCP；目标 JD 也未把 MCP 列为硬要求）；
+- MCP 不在 MVP 实现（v2 已删除双进程 MCP；MCP 也不是本项目 MVP 的硬性需求）；
 - n8n 只做外部 DevOps 门禁/报告，不进入 Agent 运行时；MVP 不交付 n8n 工作流。
 
 项目所有者要求：**现在不实现，但要预留干净的接入接口**，避免未来接入时改 Agent 核心。
@@ -64,7 +64,7 @@ class AutomationEventSink(Protocol):
 
 ## 与主叙事的关系
 
-- MCP/n8n 是**扩展缝**，不是 MVP 卖点；简历中最多作为“预留可插拔工具源与自动化事件出口”一句。
+- MCP/n8n 是**扩展缝**，不是 MVP 卖点；对外介绍中最多作为“预留可插拔工具源与自动化事件出口”一句。
 - 安全性不依赖它们：MVP 的边界由 PolicyEngine + Tool Gateway + fixture 服务端条件提交/幂等 + 审计保证。
 
 ## 验收（M2/M3）

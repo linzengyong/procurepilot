@@ -3,10 +3,10 @@
 > 目标：产出能独立看懂的 **90 秒演示视频** 与 **3–5 分钟完整流程视频**，并且诚实标注模型/环境来源、不泄露任何 key/PII。
 >
 > 当前已由自动录制脚本产出两段带屏幕字幕与指针标记的 WebM（无配音）：
-> - [`docs/media/procurepilot-demo-90s.webm`](../media/procurepilot-demo-90s.webm)
-> - [`docs/media/procurepilot-demo-full.webm`](../media/procurepilot-demo-full.webm)
+> - [`docs/media/procurepilot-demo-90s.webm`](media/procurepilot-demo-90s.webm)
+> - [`docs/media/procurepilot-demo-full.webm`](media/procurepilot-demo-full.webm)
 >
-> 如果你要投递/面试，建议用下面的**人工录屏 + 配音**方式再录一版 90 秒视频（自动版可作分镜/字幕参考或备用）。
+> 如需带配音的版本，可按下面的**人工录屏 + 配音**方式再录一版 90 秒视频（自动版可作分镜/字幕参考或备用）。
 
 ---
 
@@ -14,7 +14,7 @@
 
 ### 前提：本地真实栈已启动
 
-1. 按 [`docs/demo-90s.md`](../demo-90s.md) §0-B 启动 MySQL/Redis、fixture（8100）、backend（8000）、前端 Vite dev（5173），确认 `http://127.0.0.1:5173/healthz` 返回 `database/redis/fixture = ok`，页面顶栏显示“后端已连接”“审计链有效”。
+1. 按 [`docs/demo-90s.md`](demo-90s.md) §0-B 启动 MySQL/Redis、fixture（8100）、backend（8000）、前端 Vite dev（5173），确认 `http://127.0.0.1:5173/healthz` 返回 `database/redis/fixture = ok`，页面顶栏显示“后端已连接”“审计链有效”。
 2. 本地报告（`data/eval-reports/m6a-main-ci`、`m6b-real`、`m6b-rag-real`）已存在时，评测页会显示“本地最新评测报告”；不存在则会回退内置快照并显示快照来源标签，脚本断言仍成立（30/30、90/90、30 行、13 行）。
 
 ### 运行
@@ -59,7 +59,7 @@ $ff = "$env:LOCALAPPDATA\ms-playwright\ffmpeg-1013\ffmpeg-win64.exe"
 
 ---
 
-## 方式二：人工录屏 + 配音（推荐投递版）
+## 方式二：人工录屏 + 配音
 
 ### 1) 录前准备（5 分钟）
 
@@ -67,7 +67,7 @@ $ff = "$env:LOCALAPPDATA\ms-playwright\ffmpeg-1013\ffmpeg-win64.exe"
 - **干净画面**：只留浏览器窗口（推荐 Chrome/Edge），关闭无关窗口、聊天通知、系统通知、下载栏；**不要露出终端、`.env`、日志、邮箱/QQ、任何 key**。录屏工具选择“捕获浏览器窗口”而非整个桌面更稳妥。
 - 浏览器：1440×900 或 1920×1080 窗口，缩放 100%；打开 `http://127.0.0.1:5173/`，确认 URL 没有旧 `?run=`，角色“员工”，视图“工作台”，空状态；顶栏“后端已连接”“审计链有效”。
 - fixture chaos 必须为空（`GET /_chaos` 返回空，需本地 admin token；不要打印 token）。如需预热政策问答（首次 lazy ingest 可能慢），先在页面右侧问一次预算问题，等回答出现后刷新页面回到空状态。
-- 本地评测报告已就绪时评测页显示“本地最新评测报告”（CI 30/30、Real 90/90 scope full、RAG 13 题）；否则显示“内置示例快照”标签，两者都诚实，但面试演示建议用本地报告。
+- 本地评测报告已就绪时评测页显示“本地最新评测报告”（CI 30/30、Real 90/90 scope full、RAG 13 题）；否则显示“内置示例快照”标签，两者都诚实，正式演示建议用本地报告。
 - 先做一次 10 秒测试录制，确认：画面清晰、鼠标指针可见、麦克风出声、没有通知弹出、没有 key/终端画面。
 
 ### 2) 选录屏工具
@@ -80,7 +80,7 @@ $ff = "$env:LOCALAPPDATA\ms-playwright\ffmpeg-1013\ffmpeg-win64.exe"
 4. 点击录制或按 `Win + Alt + R` 开始；倒计时/提示出现后按 5 秒呼吸再操作。
 5. 按 `docs/demo-90s.md` §1 的分段脚本操作并讲解；结束后再按 `Win + Alt + R` 停止。
 6. 视频保存到 `视频\Captures\`（`Videos\Captures`），文件名含时间戳；检查后用剪映/任意工具剪辑或转码。
-7. 如需 3–5 分钟完整流程，按 [`docs/presentation/demo-full-flow.md`](demo-full-flow.md) 再录一条。
+7. 如需 3–5 分钟完整流程，按 [`docs/demo-full-flow.md`](demo-full-flow.md) 再录一条。
 
 **B. OBS Studio（推荐，画质/音轨/窗口捕获更可控）**
 
@@ -93,8 +93,8 @@ $ff = "$env:LOCALAPPDATA\ms-playwright\ffmpeg-1013\ffmpeg-win64.exe"
 
 ### 3) 操作脚本与讲稿
 
-- 90 秒成片（与现有自动版一致）：[`docs/demo-90s.md`](../demo-90s.md) §1（开场 → 示例任务/员工不能自批 → 主管批准/结果卡 → TOCTOU stale → 同 run reconfirm 再批准 → 评测 30/90/13）。
-- 3–5 分钟完整流程：[`docs/presentation/demo-full-flow.md`](demo-full-flow.md)（增加政策引用、只读运行图列表视图、政策问答有依据/拒答、主管拒绝 + XSS 字面渲染、完整评测表）。
+- 90 秒成片（与现有自动版一致）：[`docs/demo-90s.md`](demo-90s.md) §1（开场 → 示例任务/员工不能自批 → 主管批准/结果卡 → TOCTOU stale → 同 run reconfirm 再批准 → 评测 30/90/13）。
+- 3–5 分钟完整流程：[`docs/demo-full-flow.md`](demo-full-flow.md)（增加政策引用、只读运行图列表视图、政策问答有依据/拒答、主管拒绝 + XSS 字面渲染、完整评测表）。
 - 语速建议：90 秒视频约 220–260 字中文口播，宁慢勿赶；关键安全点停顿 1 秒（“员工不能自批”“不执行支付”“0 订单”“只创建一笔新订单”）。
 
 ### 4) 剪辑与发布
@@ -102,7 +102,7 @@ $ff = "$env:LOCALAPPDATA\ms-playwright\ffmpeg-1013\ffmpeg-win64.exe"
 - 90 秒版建议控制在 **85–95 秒**；完整版 **3–5 分钟（180–300 秒）**。
 - 口播中不要夸大：90/90 是 30 场景 ×3（其中 13 条×3 真实模型、7 条×3 确定性注入、10 条×3 不调用 LLM），**不是 90 次真实 LLM 调用**；成本因未配置单价为 `null`，不是“零成本”；`toctou_false_rejections=null`，不是“零误拒”。
 - 发布方式：
-  - 把成片放到 `docs/media/`（建议 1280×800 或 1440×900 WebM，单文件 < 15 MB；或 MP4 + 链接到 Bilibili/YouTube/GitHub Release），更新 [`docs/media/README.md`](../media/README.md) 的来源/日期/模式说明。
+  - 把成片放到 `docs/media/`（建议 1280×800 或 1440×900 WebM，单文件 < 15 MB；或 MP4 + 链接到 Bilibili/YouTube/GitHub Release），更新 [`docs/media/README.md`](media/README.md) 的来源/日期/模式说明。
   - 若要放进 GitHub README 内嵌播放：可将视频上传到 GitHub Release 附件或 issue 附件，复制 `https://github.com/user-attachments/assets/...` 链接嵌入；仓库内 `.webm` 以 Markdown 链接提供（GitHub 不保证仓库内视频直接内嵌播放）。
   - 不要把原始录屏、临时日志、`data/` 目录提交进 Git。
 
